@@ -1,19 +1,25 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { LayoutDashboard, ArrowRightLeft, Heart, Settings, LogOut, Disc3, LayoutGrid, ScanSearch } from "lucide-react";
+import { Activity, LayoutDashboard, ArrowRightLeft, Heart, Settings, LogOut, Disc3, LayoutGrid, ScanSearch } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import ThemeToggle from "./ThemeToggle";
 
+// `spotify: true` marks sections that read the Spotify account; they are hidden while
+// Spotify is not connected instead of bouncing the user back to the start page.
 const navItems = [
-  { to: "/dashboard", icon: LayoutDashboard, label: "Dashboard" },
-  { to: "/migrate", icon: ArrowRightLeft, label: "Migrate" },
-  { to: "/playlist-manager", icon: LayoutGrid, label: "Manager" },
-  { to: "/archaeologist", icon: ScanSearch, label: "Archaeologist" },
-  { to: "/liked-songs", icon: Heart, label: "Liked Songs" },
+  { to: "/pulse", icon: Activity, label: "Pulse" },
+  { to: "/dashboard", icon: LayoutDashboard, label: "Dashboard", spotify: true },
+  { to: "/migrate", icon: ArrowRightLeft, label: "Migrate", spotify: true },
+  { to: "/playlist-manager", icon: LayoutGrid, label: "Manager", spotify: true },
+  { to: "/archaeologist", icon: ScanSearch, label: "Archaeologist", spotify: true },
+  { to: "/liked-songs", icon: Heart, label: "Liked Songs", spotify: true },
   { to: "/settings", icon: Settings, label: "Settings" },
 ];
 
 export default function Layout() {
-  const { spotifyUser, logout, isSpotifyConnected } = useAuth();
+  const { spotifyUser, tidalUser, appUser, logout, isAuthenticated, isSpotifyConnected } = useAuth();
+  const visibleNav = navItems.filter((item) => !item.spotify || isSpotifyConnected);
+  const displayName = spotifyUser?.display_name || tidalUser?.name || appUser?.display_name || "You";
+  const accountLine = [isSpotifyConnected && "Spotify", tidalUser && "Tidal"].filter(Boolean).join(" · ") || "No service connected";
 
   return (
     <div className="flex h-screen" style={{ background: 'var(--bg-cream)' }}>
@@ -57,7 +63,7 @@ export default function Layout() {
         {/* Navigation */}
         <nav className="flex-1 p-4">
           <ul className="space-y-2">
-            {navItems.map((item) => (
+            {visibleNav.map((item) => (
               <li key={item.to}>
                 <NavLink
                   to={item.to}
@@ -80,16 +86,16 @@ export default function Layout() {
         </nav>
 
         {/* User section */}
-        {isSpotifyConnected && spotifyUser && (
+        {isAuthenticated && (
           <div
             className="p-4"
             style={{ borderTop: '1px solid var(--border-light)' }}
           >
             <div className="flex items-center gap-3 mb-3">
-              {spotifyUser.image ? (
+              {spotifyUser?.image ? (
                 <img
                   src={spotifyUser.image}
-                  alt={spotifyUser.display_name}
+                  alt={displayName}
                   className="w-10 h-10 rounded-full"
                 />
               ) : (
@@ -98,16 +104,16 @@ export default function Layout() {
                   style={{ background: 'var(--green-pale)' }}
                 >
                   <span className="font-medium" style={{ color: 'var(--green-primary)' }}>
-                    {spotifyUser.display_name.charAt(0).toUpperCase()}
+                    {displayName.charAt(0).toUpperCase()}
                   </span>
                 </div>
               )}
               <div className="flex-1 min-w-0">
                 <p className="font-medium truncate" style={{ color: 'var(--text-dark)' }}>
-                  {spotifyUser.display_name}
+                  {displayName}
                 </p>
-                <p className="text-xs capitalize" style={{ color: 'var(--text-medium)' }}>
-                  {spotifyUser.product || "Free"}
+                <p className="text-xs" style={{ color: 'var(--text-medium)' }}>
+                  {accountLine}
                 </p>
               </div>
             </div>

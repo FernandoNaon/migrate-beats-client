@@ -45,8 +45,16 @@ export async function getSpotifyLoginUrl(): Promise<{ auth_url: string }> {
 
 // ==================== SESSION AUTH (refactored) ====================
 
+export interface TidalUser {
+  id: string;
+  name: string;
+}
+
+/** Who is signed in. A provider is `null` when it is not connected (or, for Spotify,
+ *  when its API is refusing the app). */
 export interface AuthMePayload {
-  spotify_user: SpotifyUser;
+  spotify_user: SpotifyUser | null;
+  tidal_user: TidalUser | null;
   app_user: AppUser;
 }
 
@@ -683,30 +691,36 @@ export async function fetchLikedSongs(
 // ==================== TIDAL ====================
 
 export interface TidalLoginResponse {
+  /** Opaque handle for this pending login; send it back on every poll. */
+  login_id: string;
   verification_uri: string;
   user_code: string;
-  session_id: string;
   expires_in: number;
+  /** Seconds Tidal asks us to wait between polls. */
+  interval: number;
 }
 
-export interface TidalAuthStatus {
-  authenticated: boolean;
-  user?: {
-    id: string;
-    name: string;
-  };
-  error?: string;
-}
+export type TidalPollResult =
+  | { authenticated: false; expired?: boolean; error?: string }
+  | ({ authenticated: true; session_token: string } & AuthMePayload);
 
+/** Start a Tidal device-link login: the user approves it on the returned Tidal page. */
 export async function startTidalLogin(): Promise<TidalLoginResponse> {
-  return fetchApi("/tidal/login", { method: "POST" });
+  return fetchApi("/auth/tidal/start", { method: "POST", body: JSON.stringify({}) });
 }
 
-export async function checkTidalAuth(sessionId: string): Promise<TidalAuthStatus> {
-  return fetchApi("/tidal/check_auth", {
+/** Ask once whether the link was approved. On approval the session token is stored. */
+export async function pollTidalLogin(loginId: string): Promise<TidalPollResult> {
+  const result = await fetchApi<TidalPollResult>("/auth/tidal/poll", {
     method: "POST",
-    body: JSON.stringify({ session_id: sessionId }),
+    body: JSON.stringify({ login_id: loginId }),
   });
+  if (result.authenticated && result.session_token) setSessionToken(result.session_token);
+  return result;
+}
+
+export async function disconnectTidal(): Promise<{ success: boolean } & AuthMePayload> {
+  return fetchApi("/auth/tidal/disconnect", { method: "POST", body: JSON.stringify({}) });
 }
 
 export interface TidalPlaylist {
@@ -906,4 +920,142 @@ export async function migrateTidalTracks(options: MigrateTidalTracksOptions): Pr
       add_to_liked: options.addToLiked,
     }),
   });
+}
+
+// ==================== PULSE ====================
+
+export interface PulseArtistRef {
+  id: string;
+  name: string;
+  image?: string | null;
+}
+
+export interface PulseAlbumRef {
+  id: string;
+  title: string;
+  cover?: string | null;
+}
+
+export interface PulsePersonRef {
+  id: string | null;
+  name: string;
+}
+
+/** What a person did on a record, bucketed. */
+export type PulseRoleCategory = "production" | "engineering" | "writing" | "performance" | "mastering";
+
+export interface PulseLikedItem {
+  type: "track" | "album";
+  id: string;
+  title: string;
+  album_id?: string | null;
+  album_title?: string | null;
+  cover?: string | null;
+  liked_at: string;
+}
+
+export interface PulseSimilarInLibrary extends PulseArtistRef {
+  track_count: number;
+  album_count: number;
+  /** Tidal lists each as similar to the other. */
+  mutual: boolean;
+}
+
+export interface PulseSharedCredit {
+  person: PulsePersonRef;
+  roles: string[];
+  category: PulseRoleCategory;
+  /** This artist's records the person worked on. */
+  on: PulseAlbumRef[];
+  /** Other records in the library the same person worked on. */
+  also_on: { artist: PulseArtistRef; album: PulseAlbumRef; roles: string[]; category: PulseRoleCategory }[];
+  also_on_total: number;
+}
+
+export interface PulseRecommendation {
+  artist: PulseArtistRef;
+  /** Tidal lists them as similar to the card's artist. */
+  similar: boolean;
+  /** Artists already in the library that they are also similar to. */
+  also_similar_to: { id: string; name: string }[];
+  also_similar_to_total: number;
+  via_people: {
+    person: PulsePersonRef;
+    roles_here: string[];
+    category_here: PulseRoleCategory;
+    roles_there: string[];
+    category_there: PulseRoleCategory;
+    tracks: number;
+    albums: PulseAlbumRef[];
+  }[];
+}
+
+export interface PulseFeedItem {
+  artist: PulseArtistRef;
+  /** First liked inside the selected window. */
+  is_new: boolean;
+  first_like_at: string | null;
+  last_like_at: string | null;
+  library_track_count: number;
+  liked: PulseLikedItem[];
+  liked_total: number;
+  about: { kind: "bio" | "review"; text: string; album_title?: string | null } | null;
+  similar_in_library: PulseSimilarInLibrary[];
+  shared_credits: PulseSharedCredit[];
+  recommendations: PulseRecommendation[];
+  /** Which connections have not been looked up yet (a sync fills them in). */
+  pending: { similar: boolean; credits: boolean; people: boolean };
+}
+
+export interface PulseKeyPerson {
+  person: PulsePersonRef;
+  category: PulseRoleCategory;
+  roles: string[];
+  artist_count: number;
+  album_count: number;
+  artists: PulseArtistRef[];
+  albums: PulseAlbumRef[];
+}
+
+export interface PulseFeed {
+  window_days: number;
+  items: PulseFeedItem[];
+  summary: { artists_in_window: number; new_artists: number; likes_in_window: number };
+  key_people: PulseKeyPerson[];
+}
+
+export interface PulseStatus {
+  library: { built_at: string | null; truncated: boolean; tracks: number; albums: number; artists: number };
+  sync: {
+    status: "idle" | "running" | "done" | "error" | "interrupted";
+    phase: "library" | "focus" | "people" | "catalog" | null;
+    done: number;
+    total: number;
+    error: string | null;
+  };
+}
+
+export const PULSE_WINDOWS = [30, 60, 90, 180, 365] as const;
+export type PulseWindow = (typeof PULSE_WINDOWS)[number];
+
+export async function fetchPulseStatus(): Promise<PulseStatus> {
+  return fetchApi("/pulse/status", { method: "POST", body: JSON.stringify({}) });
+}
+
+/** Refresh the library from Tidal and look up missing connections, in the background. */
+export async function startPulseSync(force = false): Promise<PulseStatus & { started: boolean }> {
+  return fetchApi("/pulse/sync", { method: "POST", body: JSON.stringify({ force }) });
+}
+
+/** The feed, or `null` when the library has never been synced. */
+export async function fetchPulseFeed(windowDays: PulseWindow): Promise<PulseFeed | null> {
+  try {
+    return await fetchApi<PulseFeed>("/pulse/feed", {
+      method: "POST",
+      body: JSON.stringify({ window_days: windowDays }),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "no_library") return null;
+    throw error;
+  }
 }
