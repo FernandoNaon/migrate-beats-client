@@ -69,10 +69,10 @@ export default function Settings() {
 
   return (
     <div
-      className="p-8 max-w-4xl mx-auto"
+      className="p-4 md:p-8 max-w-4xl mx-auto"
       style={{ background: "var(--bg-cream)", minHeight: "100%" }}
     >
-      <div className="mb-8">
+      <div className="mb-6 md:mb-8">
         <h1
           className="heading-lg mb-2 flex items-center gap-3"
           style={{ color: "var(--text-dark)" }}
@@ -100,10 +100,10 @@ export default function Settings() {
 
         {/* Spotify Connection */}
         <div className="card p-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">
               <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center"
+                className="w-14 h-14 rounded-2xl flex items-center justify-center flex-shrink-0"
                 style={{ background: "#1DB95420" }}
               >
                 <svg className="w-8 h-8" viewBox="0 0 24 24" fill="#1DB954">
@@ -207,10 +207,10 @@ export default function Settings() {
 
         {/* Tidal Connection */}
         <div className="card p-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">
               <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center"
+                className="w-14 h-14 rounded-2xl flex items-center justify-center flex-shrink-0"
                 style={{ background: "var(--blue-soft)" }}
               >
                 <svg
@@ -264,7 +264,7 @@ export default function Settings() {
             {isTidalConnected ? (
               <button
                 onClick={handleDisconnectTidal}
-                className="flex items-center gap-2 px-4 py-2 rounded-full font-medium transition-colors"
+                className="flex items-center justify-center gap-2 px-4 py-2 rounded-full font-medium transition-colors"
                 style={{
                   background: "var(--bg-warm)",
                   color: "var(--text-medium)",
@@ -294,12 +294,12 @@ export default function Settings() {
       </div>
 
       {/* Danger Zone */}
-      <div className="mt-12">
+      <div className="mt-8 md:mt-12">
         <div
           className="card p-6"
           style={{ border: "1px solid var(--coral-light)" }}
         >
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3
                 className="font-display font-semibold"
@@ -313,7 +313,7 @@ export default function Settings() {
             </div>
             <button
               onClick={logout}
-              className="flex items-center gap-2 px-4 py-2 rounded-full font-medium transition-colors"
+              className="flex items-center justify-center gap-2 px-4 py-2 rounded-full font-medium transition-colors"
               style={{
                 background: "var(--peach)",
                 color: "var(--coral)",

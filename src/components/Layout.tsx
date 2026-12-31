@@ -1,5 +1,6 @@
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import { Activity, LayoutDashboard, ArrowRightLeft, Heart, Settings, LogOut, Disc3, LayoutGrid, ScanSearch } from "lucide-react";
+import { Activity, LayoutDashboard, ArrowRightLeft, Heart, Settings, LogOut, Disc3, LayoutGrid, ScanSearch, Menu, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import ThemeToggle from "./ThemeToggle";
 
@@ -21,11 +22,80 @@ export default function Layout() {
   const displayName = spotifyUser?.display_name || tidalUser?.name || appUser?.display_name || "You";
   const accountLine = [isSpotifyConnected && "Spotify", tidalUser && "Tidal"].filter(Boolean).join(" · ") || "No service connected";
 
+  // On phones the sidebar is a drawer that slides in over the page; from `md` up it is
+  // always visible and this state does nothing.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  const closeMenu = () => {
+    setMenuOpen(false);
+    menuButtonRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    closeButtonRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
+
   return (
-    <div className="flex h-screen" style={{ background: 'var(--bg-cream)' }}>
-      {/* Sidebar */}
+    <div className="app-shell flex flex-col md:flex-row" style={{ background: 'var(--bg-cream)' }}>
+      {/* Top bar (phones only) */}
+      <header
+        className="md:hidden flex items-center gap-2 h-14 px-2 flex-shrink-0"
+        style={{ background: 'var(--bg-warm)', borderBottom: '1px solid var(--border-light)' }}
+      >
+        <button
+          ref={menuButtonRef}
+          type="button"
+          onClick={() => setMenuOpen(true)}
+          aria-label="Open menu"
+          aria-expanded={menuOpen}
+          aria-controls="app-sidebar"
+          className="w-11 h-11 rounded-xl flex items-center justify-center"
+          style={{ color: 'var(--text-dark)' }}
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+        <div
+          className="w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0"
+          style={{ background: 'var(--green-primary)' }}
+        >
+          <Disc3 className="w-4 h-4 text-white" />
+        </div>
+        <span className="font-display font-semibold truncate" style={{ color: 'var(--text-dark)' }}>
+          Migrate Beats
+        </span>
+      </header>
+
+      {/* Dimmed backdrop behind the open drawer */}
+      {menuOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-30"
+          style={{ background: 'rgba(0, 0, 0, 0.45)' }}
+          onClick={closeMenu}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Sidebar: a drawer on phones, a fixed column from `md` up */}
       <aside
-        className="w-64 flex flex-col"
+        id="app-sidebar"
+        className={`flex flex-col flex-shrink-0 fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] overflow-y-auto duration-200 md:static md:z-auto md:w-64 md:max-w-none md:translate-x-0 md:visible ${
+          // Closed, it is also hidden from the keyboard and screen readers. Hiding waits for
+          // the slide-out to finish; showing must not wait, or the close button cannot take focus.
+          menuOpen
+            ? "translate-x-0 visible transition-[translate] shadow-2xl md:shadow-none"
+            : "-translate-x-full invisible transition-[translate,visibility]"
+        }`}
         style={{
           background: 'var(--bg-warm)',
           borderRight: '1px solid var(--border-light)'
@@ -37,8 +107,18 @@ export default function Layout() {
           style={{ borderBottom: '1px solid var(--border-light)' }}
         >
           {/* Theme Toggle */}
-          <div className="mb-4">
+          <div className="mb-4 flex items-center justify-between">
             <ThemeToggle />
+            <button
+              ref={closeButtonRef}
+              type="button"
+              onClick={closeMenu}
+              aria-label="Close menu"
+              className="md:hidden w-11 h-11 -mr-2 rounded-xl flex items-center justify-center"
+              style={{ color: 'var(--text-medium)' }}
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
 
           {/* Logo */}
@@ -67,6 +147,7 @@ export default function Layout() {
               <li key={item.to}>
                 <NavLink
                   to={item.to}
+                  onClick={() => setMenuOpen(false)}
                   className={({ isActive }) =>
                     `flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium ${
                       isActive ? "nav-active" : "nav-inactive"
@@ -136,7 +217,7 @@ export default function Layout() {
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 overflow-auto">
+      <main className="flex-1 min-w-0 min-h-0 overflow-auto">
         <Outlet />
       </main>
     </div>

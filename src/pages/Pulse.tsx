@@ -210,7 +210,7 @@ export default function Pulse() {
         feed && (
           <>
             <div className="mb-5 flex items-center justify-between gap-3 flex-wrap">
-              <div className="pill-nav">
+              <div className="pill-nav w-full sm:w-auto">
                 {PULSE_WINDOWS.map((days) => (
                   <button key={days} className={days === windowDays ? "active" : ""} onClick={() => setWindowDays(days)}>
                     {WINDOW_LABEL[days]}
@@ -223,7 +223,7 @@ export default function Pulse() {
               </p>
             </div>
 
-            <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px] items-start">
+            <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_300px] items-start">
               <div className="space-y-5 min-w-0">
                 {feed.items.length === 0 ? (
                   <EmptyState
@@ -263,7 +263,7 @@ export default function Pulse() {
 
 function Page({ children }: { children: ReactNode }) {
   return (
-    <div className="p-6 h-full overflow-auto" style={{ background: "var(--bg-cream)" }}>
+    <div className="p-4 sm:p-6 h-full overflow-auto" style={{ background: "var(--bg-cream)" }}>
       <div className="max-w-6xl mx-auto">{children}</div>
     </div>
   );
@@ -314,7 +314,7 @@ function Notice({ tone, children }: { tone: "error" | "info"; children: ReactNod
 function EmptyState({ icon, title, body, children }: { icon: ReactNode; title: string; body: string; children?: ReactNode }) {
   return (
     <div
-      className="rounded-3xl px-6 py-12 flex flex-col items-center text-center gap-4"
+      className="rounded-3xl px-4 py-10 sm:px-6 sm:py-12 flex flex-col items-center text-center gap-4"
       style={{ background: "var(--bg-warm)", border: "1px solid var(--border-light)" }}
     >
       <div
@@ -359,14 +359,14 @@ function SyncStatus({ status, onRefresh }: { status: PulseStatus | null; onRefre
   if (!status) return null;
   if (status.sync.status === "running") {
     return (
-      <div className="w-64">
+      <div className="w-full sm:w-64">
         <SyncProgress status={status} />
       </div>
     );
   }
   const builtAt = status.library.built_at;
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center justify-between gap-3 w-full sm:w-auto">
       {builtAt && (
         <span className="text-xs" style={{ color: "var(--text-light)" }}>
           {plural(status.library.tracks, "liked track")} · read {new Date(builtAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -460,10 +460,10 @@ function ArtistCard({ item, syncing }: { item: PulseFeedItem; syncing: boolean }
 
   return (
     <article
-      className="rounded-3xl p-5"
+      className="rounded-3xl p-4 sm:p-5"
       style={{ background: "var(--bg-warm)", border: "1px solid var(--border-light)" }}
     >
-      <div className="flex items-start gap-4">
+      <div className="flex items-start gap-3 sm:gap-4">
         <Avatar src={artist.image} name={artist.name} size={64} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
@@ -483,7 +483,7 @@ function ArtistCard({ item, syncing }: { item: PulseFeedItem; syncing: boolean }
       {item.liked.length > 0 && (
         <ul className="mt-4 flex flex-wrap gap-2">
           {item.liked.map((liked) => (
-            <li key={`${liked.type}-${liked.id}`}>
+            <li key={`${liked.type}-${liked.id}`} className="max-w-full">
               <Ext
                 href={tidalUrl(liked.type, liked.id)}
                 className="flex items-center gap-2 pl-1 pr-3 py-1 rounded-xl text-sm"
@@ -547,7 +547,7 @@ function ArtistCard({ item, syncing }: { item: PulseFeedItem; syncing: boolean }
 
       {item.recommendations.length > 0 && (
         <Section icon={<Sparkles className="w-3.5 h-3.5" />} title="You might also like">
-          <ul className="grid gap-3 sm:grid-cols-2">
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {item.recommendations.map((rec) => (
               <Recommendation key={rec.artist.id} rec={rec} from={artist.name} />
             ))}
@@ -582,7 +582,7 @@ function About({ about }: { about: NonNullable<PulseFeedItem["about"]> }) {
       )}
       <span className={open ? "" : "line-clamp-2"}>{about.text}</span>
       {about.text.length > 180 && (
-        <button className="ml-1 text-xs font-medium" style={{ color: "var(--green-primary)" }} onClick={() => setOpen(!open)}>
+        <button className="ml-1 py-1 text-xs font-medium" style={{ color: "var(--green-primary)" }} onClick={() => setOpen(!open)}>
           {open ? "less" : "more"}
         </button>
       )}
@@ -621,7 +621,7 @@ function SharedCredit({ credit }: { credit: PulseSharedCredit }) {
         <strong>{credit.person.name}</strong> {DID[credit.category]} {albumList(credit.on)}
         <span style={{ color: "var(--text-medium)" }}> — and is also behind these in your library:</span>
       </p>
-      <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+      <ul className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
         {shown.map((other) => (
           <li key={`${other.artist.id}-${other.album.id}`}>
             <Ext href={tidalUrl("album", other.album.id)} className="flex items-center gap-3">
@@ -643,7 +643,7 @@ function SharedCredit({ credit }: { credit: PulseSharedCredit }) {
       </ul>
       {credit.also_on.length > SHARED_PREVIEW && (
         <button
-          className="mt-2 text-xs font-medium"
+          className="mt-1 py-1.5 text-xs font-medium"
           style={{ color: "var(--green-primary)" }}
           onClick={() => setOpen(!open)}
         >
@@ -697,7 +697,7 @@ function KeyPeople({ people }: { people: PulseKeyPerson[] }) {
   if (people.length === 0) return null;
   return (
     <aside
-      className="rounded-3xl p-5 xl:sticky xl:top-0"
+      className="rounded-3xl p-4 sm:p-5 xl:sticky xl:top-0"
       style={{ background: "var(--bg-warm)", border: "1px solid var(--border-light)" }}
     >
       <h3 className="font-display font-semibold" style={{ color: "var(--text-dark)" }}>
