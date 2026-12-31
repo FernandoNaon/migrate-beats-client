@@ -5,6 +5,7 @@ import Layout from "./components/Layout";
 import Home from "./pages/Home";
 import Callback from "./pages/Callback";
 import Dashboard from "./pages/Dashboard";
+import Pulse from "./pages/Pulse";
 import Migrate from "./pages/Migrate";
 import PlaylistManager from "./pages/PlaylistManager";
 import Archaeologist from "./pages/Archaeologist";
@@ -20,6 +21,7 @@ function App() {
             <Route path="/" element={<Home />} />
             <Route path="/callback" element={<Callback />} />
             <Route element={<Layout />}>
+              <Route path="/pulse" element={<Pulse />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/migrate" element={<Migrate />} />
               <Route path="/playlists" element={<Navigate to="/migrate" replace />} />

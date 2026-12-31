@@ -1,114 +1,44 @@
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Settings as SettingsIcon,
   Link2,
   CheckCircle2,
   XCircle,
-  ExternalLink,
   RefreshCw,
   LogOut,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import {
-  startTidalLogin,
-  checkTidalAuth,
-  getSpotifyLoginUrl,
-} from "../lib/api";
+import { disconnectTidal, getSpotifyLoginUrl } from "../lib/api";
+import TidalConnect from "../components/TidalConnect";
 
 export default function Settings() {
   const {
     spotifyUser,
     tidalUser,
+    isAuthenticated,
     isSpotifyConnected,
     isTidalConnected,
-    setTidalSession,
+    applyAuth,
     logout,
     isLoading: authLoading,
   } = useAuth();
   const navigate = useNavigate();
-
-  const [tidalLoginData, setTidalLoginData] = useState<{
-    verification_uri: string;
-    user_code: string;
-    session_id: string;
-    expires_in: number;
-  } | null>(null);
-  const [isCheckingTidal, setIsCheckingTidal] = useState(false);
   const [tidalError, setTidalError] = useState<string | null>(null);
-  const checkIntervalRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!authLoading && !isSpotifyConnected) {
+    if (!authLoading && !isAuthenticated) {
       navigate("/");
     }
-  }, [authLoading, isSpotifyConnected, navigate]);
+  }, [authLoading, isAuthenticated, navigate]);
 
-  useEffect(() => {
-    return () => {
-      if (checkIntervalRef.current) {
-        clearInterval(checkIntervalRef.current);
-      }
-    };
-  }, []);
-
-  const handleConnectTidal = async () => {
+  const handleDisconnectTidal = async () => {
     setTidalError(null);
     try {
-      const data = await startTidalLogin();
-
-      if (!data || !data.verification_uri) {
-        setTidalError("Failed to get Tidal login URL. Please try again.");
-        return;
-      }
-
-      setTidalLoginData(data);
-
-      // Don't auto-open popup - let user click the button manually
-      // This avoids browser popup blocking issues
-
-      // Start polling for auth completion
-      setIsCheckingTidal(true);
-      let attempts = 0;
-      const maxAttempts = 60; // 5 minutes with 5-second intervals
-
-      checkIntervalRef.current = window.setInterval(async () => {
-        attempts++;
-        if (attempts >= maxAttempts) {
-          clearInterval(checkIntervalRef.current!);
-          setIsCheckingTidal(false);
-          setTidalLoginData(null);
-          setTidalError("Authorization timed out. Please try again.");
-          return;
-        }
-
-        try {
-          const status = await checkTidalAuth(data.session_id);
-          if (status.authenticated && status.user) {
-            clearInterval(checkIntervalRef.current!);
-            setIsCheckingTidal(false);
-            setTidalLoginData(null);
-            setTidalSession(data.session_id, status.user);
-          }
-        } catch (error) {
-          // Continue polling, don't log out or navigate away
-          console.log("Tidal auth check error, continuing to poll:", error);
-        }
-      }, 5000);
+      applyAuth(await disconnectTidal());
     } catch (error) {
-      console.error("Tidal login error:", error);
-      setTidalError(
-        error instanceof Error ? error.message : "Failed to start Tidal login",
-      );
+      setTidalError(error instanceof Error ? error.message : "Could not disconnect Tidal");
     }
-  };
-
-  const handleCancelTidalLogin = () => {
-    if (checkIntervalRef.current) {
-      clearInterval(checkIntervalRef.current);
-    }
-    setTidalLoginData(null);
-    setIsCheckingTidal(false);
   };
 
   const handleReconnectSpotify = async () => {
@@ -331,108 +261,22 @@ export default function Settings() {
                 )}
               </div>
             </div>
-            {!isTidalConnected && !tidalLoginData && (
+            {isTidalConnected ? (
               <button
-                onClick={handleConnectTidal}
-                className="btn-primary"
-                style={{ background: "var(--blue-accent)" }}
+                onClick={handleDisconnectTidal}
+                className="flex items-center gap-2 px-4 py-2 rounded-full font-medium transition-colors"
+                style={{
+                  background: "var(--bg-warm)",
+                  color: "var(--text-medium)",
+                  border: "1px solid var(--border-light)",
+                }}
               >
-                Connect
+                Disconnect
               </button>
+            ) : (
+              <TidalConnect label="Connect" buttonStyle={{ background: "var(--blue-accent)" }} />
             )}
           </div>
-
-          {/* Tidal Login Flow */}
-          {tidalLoginData && (
-            <div
-              className="mt-4 pt-4"
-              style={{ borderTop: "1px solid var(--border-light)" }}
-            >
-              <div
-                className="rounded-2xl p-4"
-                style={{ background: "var(--bg-warm)" }}
-              >
-                <h4
-                  className="font-medium mb-2 flex items-center gap-2"
-                  style={{ color: "var(--text-dark)" }}
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  Complete Tidal Authorization
-                </h4>
-                <p
-                  className="text-sm mb-4"
-                  style={{ color: "var(--text-medium)" }}
-                >
-                  Click the button below to open Tidal login, then authorize the
-                  app:
-                </p>
-
-                {/* Big clickable button to open Tidal */}
-                <a
-                  href={tidalLoginData.verification_uri}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-center gap-2 w-full px-4 py-3 font-semibold rounded-xl transition-colors mb-4"
-                  style={{ background: "var(--blue-accent)", color: "white" }}
-                >
-                  <ExternalLink className="w-5 h-5" />
-                  Open Tidal Login Page
-                </a>
-
-                <div className="flex items-center gap-3 mb-2">
-                  <span
-                    className="text-sm"
-                    style={{ color: "var(--text-medium)" }}
-                  >
-                    Your code:
-                  </span>
-                  <code
-                    className="flex-1 px-3 py-2 rounded-lg text-sm font-mono font-bold text-center"
-                    style={{
-                      background: "white",
-                      color: "var(--blue-accent)",
-                      border: "1px solid var(--border-light)",
-                    }}
-                  >
-                    {tidalLoginData.user_code}
-                  </code>
-                </div>
-                <p
-                  className="text-xs mb-4"
-                  style={{ color: "var(--text-light)" }}
-                >
-                  Code expires in ~5 minutes. Click the button above to open
-                  Tidal and authorize.
-                </p>
-                <div className="flex items-center justify-between">
-                  <div
-                    className="flex items-center gap-2 text-sm"
-                    style={{ color: "var(--text-medium)" }}
-                  >
-                    {isCheckingTidal && (
-                      <>
-                        <div
-                          className="w-4 h-4 rounded-full animate-spin"
-                          style={{
-                            border: "2px solid var(--blue-soft)",
-                            borderTopColor: "var(--blue-accent)",
-                          }}
-                        />
-                        Waiting for authorization...
-                      </>
-                    )}
-                  </div>
-                  <button
-                    onClick={handleCancelTidalLogin}
-                    className="text-sm font-medium"
-                    style={{ color: "var(--text-medium)" }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
 
           {tidalError && (
             <div

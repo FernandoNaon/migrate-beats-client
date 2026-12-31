@@ -4,18 +4,19 @@ import { ArrowRight, Sparkles, Music, Disc3, Heart } from "lucide-react";
 import { getSpotifyLoginUrl } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import ThemeToggle from "../components/ThemeToggle";
+import TidalConnect from "../components/TidalConnect";
 
 export default function Home() {
   const [loginUrl, setLoginUrl] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const { isSpotifyConnected } = useAuth();
+  const { isAuthenticated, homePath } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (isSpotifyConnected) {
-      navigate("/dashboard");
+    if (isAuthenticated) {
+      navigate(homePath);
     }
-  }, [isSpotifyConnected, navigate]);
+  }, [isAuthenticated, homePath, navigate]);
 
   useEffect(() => {
     getSpotifyLoginUrl()
@@ -113,27 +114,32 @@ export default function Home() {
                 animationFillMode: "forwards",
               }}
             >
-              Transfer your carefully curated playlists from Spotify to Tidal.
-              Keep your music collection wherever life takes you.
+              Like something on Tidal and see what it connects to: the
+              artists it sounds like, the people who made it, and where to go
+              next. Your playlists move with you too.
             </p>
 
             <div
-              className="flex flex-col sm:flex-row items-center justify-center gap-4 animate-fade-in-up"
+              className="flex flex-col items-center justify-center gap-4 animate-fade-in-up"
               style={{
                 opacity: 0,
                 animationDelay: "0.4s",
                 animationFillMode: "forwards",
               }}
             >
+              <TidalConnect />
               {loginUrl ? (
                 <button
                   onClick={handleLogin}
                   disabled={isLoading}
-                  className="btn-primary group"
+                  className="btn-secondary group"
                 >
                   {isLoading ? (
                     <>
-                      <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      <div
+                        className="w-5 h-5 rounded-full animate-spin"
+                        style={{ border: "2px solid var(--border-light)", borderTopColor: "var(--text-dark)" }}
+                      />
                       Connecting...
                     </>
                   ) : (
@@ -151,12 +157,11 @@ export default function Home() {
                   )}
                 </button>
               ) : (
-                <button className="btn-primary opacity-50 cursor-not-allowed">
-                  <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Loading...
+                <button className="btn-secondary opacity-50 cursor-not-allowed">
+                  Connect with Spotify
                 </button>
               )}
-              <a href="#how-it-works" className="btn-secondary">
+              <a href="#how-it-works" className="link-hover text-sm">
                 See how it works
               </a>
             </div>

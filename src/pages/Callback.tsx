@@ -18,8 +18,16 @@ export default function Callback() {
       exchangeCode(code)
         .then(() => navigate("/dashboard", { replace: true }))
         .catch((e) => {
-          setError(e?.message || "Sign-in failed");
-          setTimeout(() => navigate("/", { replace: true }), 2500);
+          const message: string = e?.message || "Sign-in failed";
+          // Spotify refuses every request of a development-mode app whose owner has no
+          // Premium plan; say so instead of showing the raw API error.
+          setError(
+            /premium subscription required/i.test(message)
+              ? "Spotify is not available in this app right now. Sign in with Tidal instead."
+              : message
+          );
+          // "/" sends a signed-in user on to their own start page.
+          setTimeout(() => navigate("/", { replace: true }), 3500);
         });
     } else {
       hasProcessed.current = true;
