@@ -67,3 +67,12 @@ export default tseslint.config([
   },
 ])
 ```
+
+## Checks
+
+    npm run lint
+    npm test
+    npm run build
+
+GitHub runs these three on every pull request and every push to `main`
+(`.github/workflows/ci.yml`).

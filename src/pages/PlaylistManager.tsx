@@ -221,10 +221,11 @@ export default function PlaylistManager() {
     try {
       const details = await fetchPlaylistDetails(spotifyCode, playlistId);
       setBoards((b) => ({ ...b, [playlistId]: { ...details, loading: false } }));
-    } catch (e: any) {
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Could not load this playlist";
       setBoards((b) => ({
         ...b,
-        [playlistId]: { ...b[playlistId], loading: false, error: e.message },
+        [playlistId]: { ...b[playlistId], loading: false, error: message },
       }));
     }
   }
@@ -265,8 +266,8 @@ export default function PlaylistManager() {
       setNewName("");
       setShowCreate(false);
       showSnack("info", `Created "${created.name}"`);
-    } catch (e: any) {
-      showSnack("error", `Couldn't create playlist: ${e.message}`);
+    } catch (e) {
+      showSnack("error", `Couldn't create playlist: ${e instanceof Error ? e.message : "unknown error"}`);
     } finally {
       setCreating(false);
     }
@@ -282,8 +283,8 @@ export default function PlaylistManager() {
       setAllPlaylists((ps) => ps.filter((p) => p.id !== playlistId));
       setConfirmDelete(null);
       showSnack("info", `Deleted "${name}"`);
-    } catch (e: any) {
-      showSnack("error", `Couldn't delete: ${e.message}`);
+    } catch (e) {
+      showSnack("error", `Couldn't delete: ${e instanceof Error ? e.message : "unknown error"}`);
     } finally {
       setDeleting(false);
     }
@@ -441,9 +442,9 @@ export default function PlaylistManager() {
             [fromBoard]: { ...b[fromBoard], snapshot_id: result.snapshot_id ?? b[fromBoard].snapshot_id },
           }));
           showSnack("info", `Moved "${trackName}" #${oldIndex + 1} → #${newIndex + 1} in "${board.name}"`);
-        } catch (err: any) {
+        } catch (err) {
           setBoards((b) => ({ ...b, [fromBoard]: { ...b[fromBoard], tracks: prevTracks } }));
-          showSnack("error", `Reorder failed: ${err.message}`);
+          showSnack("error", `Reorder failed: ${err instanceof Error ? err.message : "unknown error"}`);
         }
       });
       return;
@@ -516,13 +517,16 @@ export default function PlaylistManager() {
         } else {
           showSnack("info", `Moved "${trackName}" from "${sourceName}" to "${targetName}"`);
         }
-      } catch (err: any) {
+      } catch (err) {
         setBoards((b) => ({
           ...b,
           [fromBoard]: { ...b[fromBoard], tracks: prevSourceTracks },
           [targetBoard]: { ...b[targetBoard], tracks: prevTargetTracks },
         }));
-        showSnack("error", `${copyOnly ? "Copy" : "Move"} failed: ${err.message}`);
+        showSnack(
+          "error",
+          `${copyOnly ? "Copy" : "Move"} failed: ${err instanceof Error ? err.message : "unknown error"}`
+        );
       }
     });
   }

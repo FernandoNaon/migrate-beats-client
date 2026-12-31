@@ -99,8 +99,8 @@ export default function Archaeologist() {
         `Snapshot built: ${result.totals.playlists} playlists, ${result.totals.playlist_tracks} tracks, ${result.totals.saved_tracks} liked.` +
           (result.truncated.length ? ` (${result.truncated.join("; ")})` : "")
       );
-    } catch (e: any) {
-      flash("error", e.message || "Refresh failed");
+    } catch (e) {
+      flash("error", (e instanceof Error && e.message) || "Refresh failed");
     } finally {
       setRefreshing(false);
     }

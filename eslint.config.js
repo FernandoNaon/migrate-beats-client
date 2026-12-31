@@ -20,4 +20,10 @@ export default tseslint.config([
       globals: globals.browser,
     },
   },
+  {
+    // A context file exports its provider together with its hook (AuthProvider + useAuth).
+    // This rule only affects hot reload in dev: such a file reloads the page instead.
+    files: ['src/context/**/*.tsx'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])

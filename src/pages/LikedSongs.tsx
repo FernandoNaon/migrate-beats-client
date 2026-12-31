@@ -133,8 +133,8 @@ export default function LikedSongs() {
           : `Moved ${result.added} track${result.added !== 1 ? "s" : ""} to "${target.name}".`,
       });
       setTimeout(() => setMoveToast(null), 4500);
-    } catch (e: any) {
-      setMoveToast({ kind: "error", msg: `Couldn't move: ${e.message}` });
+    } catch (e) {
+      setMoveToast({ kind: "error", msg: `Couldn't move: ${e instanceof Error ? e.message : "unknown error"}` });
       setTimeout(() => setMoveToast(null), 4500);
     } finally {
       setIsMoving(false);
