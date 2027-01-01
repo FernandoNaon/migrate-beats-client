@@ -5,11 +5,10 @@ import {
   Link2,
   CheckCircle2,
   XCircle,
-  RefreshCw,
   LogOut,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { disconnectTidal, getSpotifyLoginUrl } from "../lib/api";
+import { disconnectTidal } from "../lib/api";
 import TidalConnect from "../components/TidalConnect";
 
 export default function Settings() {
@@ -38,15 +37,6 @@ export default function Settings() {
       applyAuth(await disconnectTidal());
     } catch (error) {
       setTidalError(error instanceof Error ? error.message : "Could not disconnect Tidal");
-    }
-  };
-
-  const handleReconnectSpotify = async () => {
-    try {
-      const data = await getSpotifyLoginUrl();
-      window.location.href = data.auth_url;
-    } catch (error) {
-      console.error("Error getting Spotify login URL:", error);
     }
   };
 
@@ -98,7 +88,9 @@ export default function Settings() {
           Connected Accounts
         </h2>
 
-        {/* Spotify Connection */}
+        {/* Spotify: Spotify's API no longer serves this app, so there is nothing to connect.
+            The row stays, read-only, only for an account that connected before. */}
+        {isSpotifyConnected && spotifyUser && (
         <div className="card p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">
@@ -117,51 +109,20 @@ export default function Settings() {
                 >
                   Spotify
                 </h3>
-                {isSpotifyConnected && spotifyUser ? (
-                  <div
-                    className="flex items-center gap-2 text-sm"
-                    style={{ color: "var(--text-medium)" }}
-                  >
-                    <CheckCircle2
-                      className="w-4 h-4"
-                      style={{ color: "var(--green-primary)" }}
-                    />
-                    Connected as {spotifyUser.display_name}
-                  </div>
-                ) : (
-                  <div
-                    className="flex items-center gap-2 text-sm"
-                    style={{ color: "var(--text-medium)" }}
-                  >
-                    <XCircle
-                      className="w-4 h-4"
-                      style={{ color: "var(--coral)" }}
-                    />
-                    Not connected
-                  </div>
-                )}
+                <div
+                  className="flex items-center gap-2 text-sm"
+                  style={{ color: "var(--text-medium)" }}
+                >
+                  <CheckCircle2
+                    className="w-4 h-4"
+                    style={{ color: "var(--green-primary)" }}
+                  />
+                  Connected as {spotifyUser.display_name}
+                </div>
               </div>
             </div>
-            {isSpotifyConnected ? (
-              <button
-                onClick={handleReconnectSpotify}
-                className="btn-secondary"
-              >
-                <RefreshCw className="w-4 h-4" />
-                Reconnect
-              </button>
-            ) : (
-              <button
-                onClick={handleReconnectSpotify}
-                className="btn-primary"
-                style={{ background: "#1DB954" }}
-              >
-                Connect
-              </button>
-            )}
           </div>
-          {spotifyUser && (
-            <div
+          <div
               className="mt-4 pt-4 grid grid-cols-2 md:grid-cols-4 gap-4 text-sm"
               style={{ borderTop: "1px solid var(--border-light)" }}
             >
@@ -202,8 +163,8 @@ export default function Settings() {
                 </p>
               </div>
             </div>
-          )}
         </div>
+        )}
 
         {/* Tidal Connection */}
         <div className="card p-6">

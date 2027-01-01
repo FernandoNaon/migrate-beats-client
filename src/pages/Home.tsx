@@ -95,7 +95,7 @@ export default function Home() {
                 animationFillMode: "forwards",
               }}
             >
-              Migrate Beats
+              Audiora
               <br />
               <span
                 className="italic"
@@ -404,7 +404,7 @@ export default function Home() {
               className="w-5 h-5"
               style={{ color: "var(--green-primary)" }}
             />
-            <span className="font-display font-medium">Migrate Beats</span>
+            <span className="font-display font-medium">Audiora</span>
           </div>
           <p className="text-sm" style={{ color: "var(--text-light)" }}>
             Made with love for music lovers everywhere

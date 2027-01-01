@@ -12,6 +12,19 @@ export function clearSessionToken() {
   localStorage.removeItem(SESSION_TOKEN_KEY);
 }
 
+/** A refused request. `message` is the server's `error` field, as before; routes that
+ *  also send a sentence for people (`message`) have it in `detail`. */
+export class ApiError extends Error {
+  status: number;
+  detail?: string;
+  constructor(message: string, status: number, detail?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 async function fetchApi<T>(endpoint: string, options?: RequestInit): Promise<T> {
   const token = getSessionToken();
   const response = await fetch(`${API_BASE}${endpoint}`, {
@@ -31,7 +44,11 @@ async function fetchApi<T>(endpoint: string, options?: RequestInit): Promise<T> 
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: "Request failed" }));
-    throw new Error(error.error || `HTTP ${response.status}`);
+    throw new ApiError(
+      error.error || `HTTP ${response.status}`,
+      response.status,
+      typeof error.message === "string" ? error.message : undefined
+    );
   }
 
   return response.json();
@@ -1059,3 +1076,82 @@ export async function fetchPulseFeed(windowDays: PulseWindow): Promise<PulseFeed
     throw error;
   }
 }
+
+// ==================== PLAYLIST MANAGER (TIDAL) ====================
+
+export interface ManagerPlaylist {
+  id: string;
+  name: string;
+  description: string;
+  image: string | null;
+  tracks_total: number;
+  editable: boolean;
+  updated_at: number | null;
+  version: string | null;
+}
+
+export interface ManagerTrack {
+  /** Identifies this entry of the playlist; the same song twice has two uids. */
+  uid: string;
+  id: string;
+  kind: "track" | "video";
+  name: string;
+  artist: string;
+  album: string;
+  duration_ms: number;
+  image: string | null;
+  explicit: boolean;
+  available: boolean;
+}
+
+export interface ManagerPlaylistDetails extends ManagerPlaylist {
+  tracks: ManagerTrack[];
+  /** True when the playlist is longer than the Manager loads. */
+  truncated: boolean;
+}
+
+/** A song named by where it sits and what it is. The server checks both before changing
+ *  anything, and refuses with `playlist_changed` (409) if the playlist moved on. */
+export interface ManagerItemRef {
+  index: number;
+  id: string;
+}
+
+export interface ManagerTransferResult {
+  added: string[];
+  already_in_target: string[];
+  failed: string[];
+  position: number;
+  target: ManagerPlaylist;
+  source: ManagerPlaylist | null;
+  removed_indices: number[];
+  remove_failed: boolean;
+}
+
+function managerPost<T>(path: string, body: object = {}): Promise<T> {
+  return fetchApi(`/manager/${path}`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export const managerApi = {
+  playlists: () => managerPost<{ playlists: ManagerPlaylist[] }>("playlists").then((r) => r.playlists),
+  playlist: (playlistId: string) => managerPost<ManagerPlaylistDetails>("playlist", { playlist_id: playlistId }),
+  /** Puts the items, in their current order, before the item now at `toIndex`. */
+  reorder: (playlistId: string, items: ManagerItemRef[], toIndex: number) =>
+    managerPost<{ playlist: ManagerPlaylist; moved: number; position: number }>("reorder", {
+      playlist_id: playlistId,
+      items,
+      to_index: toIndex,
+    }),
+  transfer: (opts: { sourceId: string; targetId: string; items: ManagerItemRef[]; copy: boolean; toIndex?: number }) =>
+    managerPost<ManagerTransferResult>("transfer", {
+      source_id: opts.sourceId,
+      target_id: opts.targetId,
+      items: opts.items,
+      copy: opts.copy,
+      ...(opts.toIndex === undefined ? {} : { to_index: opts.toIndex }),
+    }),
+  remove: (playlistId: string, items: ManagerItemRef[]) =>
+    managerPost<{ playlist: ManagerPlaylist; removed: number }>("remove", { playlist_id: playlistId, items }),
+  create: (name: string) => managerPost<ManagerPlaylist>("create", { name }),
+  delete: (playlistId: string) => managerPost<{ deleted: string; name: string }>("delete", { playlist_id: playlistId }),
+};

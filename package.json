@@ -1,5 +1,5 @@
 {
-  "name": "migrate-beats-client",
+  "name": "audiora-client",
   "private": true,
   "version": "0.0.0",
   "type": "module",
