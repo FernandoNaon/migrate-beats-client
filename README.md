@@ -68,6 +68,16 @@ export default tseslint.config([
 ])
 ```
 
+## Trying it on a phone
+
+    npm run dev:phone
+
+Serves the client over https on your Wi-Fi address (port 5174) and prints the address to
+open on the phone. The camera scanner in **Shelf** needs https, which the normal
+`npm run dev` does not have. The phone warns once about the certificate, which this
+command makes itself (`.cert/`, ignored by git). The API keeps running where it is; the
+phone reaches it through this server.
+
 ## Checks
 
     npm run lint

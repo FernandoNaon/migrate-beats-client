@@ -8,6 +8,7 @@ import Dashboard from "./pages/Dashboard";
 import Pulse from "./pages/Pulse";
 import Migrate from "./pages/Migrate";
 import PlaylistManager from "./pages/PlaylistManager";
+import Shelf from "./pages/Shelf";
 import Archaeologist from "./pages/Archaeologist";
 import LikedSongs from "./pages/LikedSongs";
 import Settings from "./pages/Settings";
@@ -26,6 +27,7 @@ function App() {
               <Route path="/migrate" element={<Migrate />} />
               <Route path="/playlists" element={<Navigate to="/migrate" replace />} />
               <Route path="/playlist-manager" element={<PlaylistManager />} />
+              <Route path="/shelf" element={<Shelf />} />
               <Route path="/archaeologist" element={<Archaeologist />} />
               <Route path="/liked-songs" element={<LikedSongs />} />
               <Route path="/settings" element={<Settings />} />

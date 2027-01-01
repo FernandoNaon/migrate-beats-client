@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import { Activity, LayoutDashboard, ArrowRightLeft, Heart, Settings, LogOut, Disc3, LayoutGrid, ScanSearch, Menu, X } from "lucide-react";
+import { Activity, LayoutDashboard, ArrowRightLeft, Heart, Settings, LogOut, Disc3, LayoutGrid, Library, ScanSearch, Menu, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import ThemeToggle from "./ThemeToggle";
 
@@ -12,6 +12,7 @@ const navItems = [
   { to: "/dashboard", icon: LayoutDashboard, label: "Dashboard", spotify: true },
   { to: "/migrate", icon: ArrowRightLeft, label: "Migrate", spotify: true },
   { to: "/playlist-manager", icon: LayoutGrid, label: "Playlist Manager", tidal: true },
+  { to: "/shelf", icon: Library, label: "Shelf" },
   { to: "/archaeologist", icon: ScanSearch, label: "Archaeologist", spotify: true },
   { to: "/liked-songs", icon: Heart, label: "Liked Songs", spotify: true },
   { to: "/settings", icon: Settings, label: "Settings" },

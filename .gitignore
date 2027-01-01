@@ -12,6 +12,9 @@ build/
 .env.test.local
 .env.production.local
 
+# Certificate made by `npm run dev:phone`
+.cert/
+
 # Logs
 npm-debug.log*
 yarn-debug.log*
