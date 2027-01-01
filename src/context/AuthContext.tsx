@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useState, useEffect, type ReactNode } from "react";
 import {
-  exchangeSpotifyCode,
   getAuthMe,
   logoutSession,
   getSessionToken,
@@ -20,8 +19,6 @@ interface AuthState {
 }
 
 interface AuthContextType extends AuthState {
-  /** Exchange a Spotify OAuth code for a session token (called from the callback page). */
-  exchangeCode: (code: string) => Promise<void>;
   /** Apply a fresh sign-in / profile payload from the server (e.g. after a Tidal login). */
   applyAuth: (payload: AuthMePayload) => void;
   logout: () => void;
@@ -31,13 +28,9 @@ interface AuthContextType extends AuthState {
   isTidalConnected: boolean;
   /** Where a signed-in user lands. */
   homePath: string;
-  migrationsRemaining: number;
   /** Back-compat alias: holds the session token. Existing call sites pass this to api fns
    *  (which now authenticate via the Bearer header, so the value itself is ignored). */
   spotifyCode: string | null;
-  /** Back-compat: Tidal api fns still take a session id; the server now identifies the
-   *  Tidal account from the session token and ignores this value. */
-  tidalSessionId: string | null;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -89,10 +82,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const exchangeCode = async (code: string) => {
-    applyAuth(await exchangeSpotifyCode(code));
-  };
-
   const logout = () => {
     logoutSession().catch(() => {});
     setState({
@@ -104,10 +93,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const migrationsRemaining = state.appUser?.usage
-    ? state.appUser.usage.migrations_limit - state.appUser.usage.migrations_today
-    : 50;
-
   const isSpotifyConnected = !!state.spotifyUser;
   const isTidalConnected = !!state.tidalUser;
 
@@ -116,15 +101,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         ...state,
         spotifyCode: state.sessionToken, // alias for existing call sites
-        tidalSessionId: isTidalConnected ? "session" : null,
-        exchangeCode,
         applyAuth,
         logout,
         isAuthenticated: !!state.sessionToken && !!state.appUser,
         isSpotifyConnected,
         isTidalConnected,
-        homePath: isTidalConnected ? "/pulse" : isSpotifyConnected ? "/dashboard" : "/settings",
-        migrationsRemaining,
+        homePath: isTidalConnected ? "/pulse" : "/settings",
       }}
     >
       {children}
