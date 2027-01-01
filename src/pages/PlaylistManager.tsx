@@ -1,1245 +1,851 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import {
   DndContext,
   DragOverlay,
-  MeasuringStrategy,
   PointerSensor,
-  closestCenter,
+  pointerWithin,
   useSensor,
   useSensors,
-  type DragEndEvent,
-  type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import {
-  SortableContext,
-  arrayMove,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
-import {
-  Music,
-  X,
-  Plus,
-  Loader2,
-  Lock,
-  AlertCircle,
-  GripVertical,
-  Trash2,
-  Copy,
-  Move,
-  Check,
-  Tag,
-  ChevronDown,
-  ChevronRight,
-  Copyright,
-} from "lucide-react";
+import { AlertCircle, Check, Plus, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { ApiError, managerApi, type ManagerItemRef, type ManagerPlaylist, type ManagerTrack } from "../lib/api";
 import {
-  fetchPlaylists,
-  fetchPlaylistDetails,
-  fetchPlaylistGenres,
-  reorderPlaylistTracks,
-  moveTracksBetweenPlaylists,
-  createSpotifyPlaylist,
-  deleteSpotifyPlaylist,
-  type Playlist,
-  type PlaylistDetails,
-  type PlaylistGenresResponse,
-  type Track,
-} from "../lib/api";
-import PlaylistPickerModal from "../components/PlaylistPickerModal";
+  boardsByTrack,
+  describeTransfer,
+  incoming,
+  insertAt,
+  isNoopMove,
+  landingIndex,
+  moveWithin,
+  songs,
+  withoutIndices,
+} from "../lib/managerModel";
+import { Board, type BoardFilter, type BoardState } from "../components/manager/Board";
+import { ConfirmDialog, Cover, PlaylistPicker } from "../components/manager/Dialogs";
+import SpotifyPlaylistManager from "./SpotifyPlaylistManager";
 
 const MAX_BOARDS = 8;
-const COPY_MODIFIER_LABEL = "⌥ Option";
-const ROW_HEIGHT = 56; // keep tracks rendering at a single, predictable height
-const SNACKBAR_DURATION_MS = 3200;
+const STORAGE_KEY = "audiora.manager";
+const NO_FILTER: BoardFilter = { query: "", unsorted: false };
+const NONE = new Set<string>();
 
-interface BoardState extends PlaylistDetails {
-  loading?: boolean;
-  error?: string;
-}
-
-type GenresState =
-  | { status: "loading" }
-  | { status: "ready"; data: PlaylistGenresResponse }
-  | { status: "error"; message: string };
-
-interface SnackbarItem {
+interface Snack {
   id: number;
-  msg: string;
   kind: "info" | "error";
+  text: string;
+}
+interface Selection {
+  boardId: string;
+  uids: Set<string>;
+  anchor: string | null;
+}
+interface Drop {
+  boardId: string;
+  /** Position in the playlist the songs would be put before. */
+  index: number;
+  /** Where to draw the line, as a row position in what is shown. */
+  line: number;
+}
+type PickerMode = { mode: "pin" } | { mode: "send"; copy: boolean };
+type Confirm = { kind: "delete"; boardId: string } | { kind: "remove"; boardId: string; uids: string[] };
+
+function readSaved(): { pinned: string[]; vault: string[] } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    const strings = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
+    return { pinned: strings(saved.pinned), vault: strings(saved.vault) };
+  } catch {
+    return { pinned: [], vault: [] };
+  }
 }
 
+/** The songs with those uids, as the server wants them named: by position and id. */
+function refsFor(board: BoardState, uids: string[]) {
+  const wanted = new Set(uids);
+  const items: ManagerItemRef[] = [];
+  const tracks: ManagerTrack[] = [];
+  board.tracks.forEach((track, index) => {
+    if (!wanted.has(track.uid)) return;
+    items.push({ index, id: track.id });
+    tracks.push(track);
+  });
+  return { items, tracks };
+}
+
+const reason = (error: unknown) => (error instanceof ApiError ? error.detail ?? error.message : "Check your connection.");
+
+/** The Manager works on the Tidal account; the Spotify version is kept for accounts that
+ *  only have Spotify connected. */
 export default function PlaylistManager() {
-  const { spotifyCode, isSpotifyConnected, isLoading: authLoading } = useAuth();
-  const navigate = useNavigate();
+  const { isLoading, isTidalConnected, isSpotifyConnected } = useAuth();
+  if (isLoading) {
+    return (
+      <div className="h-full p-4 sm:p-6" aria-busy="true" aria-label="Loading">
+        <div className="mgr-skel" style={{ width: 220, height: 28 }} />
+      </div>
+    );
+  }
+  if (isTidalConnected) return <TidalPlaylistManager />;
+  if (isSpotifyConnected) return <SpotifyPlaylistManager />;
+  return (
+    <div className="h-full grid place-items-center p-6 text-center">
+      <div className="max-w-sm">
+        <h1 className="font-display text-2xl font-semibold mb-2" style={{ color: "var(--text-dark)" }}>Playlist Manager</h1>
+        <p className="text-sm mb-5" style={{ color: "var(--text-medium)" }}>Connect Tidal to organise your playlists here.</p>
+        <Link to="/settings" className="mgr-btn" data-variant="primary">Connect Tidal</Link>
+      </div>
+    </div>
+  );
+}
 
-  const [allPlaylists, setAllPlaylists] = useState<Playlist[]>([]);
-  const [loadingPlaylists, setLoadingPlaylists] = useState(true);
+function TidalPlaylistManager() {
+  const [playlists, setPlaylists] = useState<ManagerPlaylist[]>([]);
+  const [list, setList] = useState<{ status: "loading" | "ready" | "error"; error?: string }>({ status: "loading" });
   const [boards, setBoards] = useState<Record<string, BoardState>>({});
-  const [boardOrder, setBoardOrder] = useState<string[]>([]);
-  const [showPicker, setShowPicker] = useState(false);
-  const [pickerSearch, setPickerSearch] = useState("");
+  const [order, setOrder] = useState<string[]>([]);
+  const [vault, setVault] = useState<Record<string, boolean>>(() => Object.fromEntries(readSaved().vault.map((id) => [id, true])));
+  const [filters, setFilters] = useState<Record<string, BoardFilter>>({});
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [drag, setDrag] = useState<{ boardId: string; uids: string[] } | null>(null);
+  const [drop, setDrop] = useState<Drop | null>(null);
+  const [altDown, setAltDown] = useState(false);
+  const [picker, setPicker] = useState<PickerMode | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [snacks, setSnacks] = useState<Snack[]>([]);
+  const [activeBoard, setActiveBoard] = useState<string | null>(null);
 
-  // Create-playlist inline form
-  const [showCreate, setShowCreate] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [creating, setCreating] = useState(false);
+  // The latest values, for handlers that run later (queued changes, drag callbacks).
+  const boardsRef = useRef(boards);
+  boardsRef.current = boards;
+  const orderRef = useRef(order);
+  orderRef.current = order;
+  const vaultRef = useRef(vault);
+  vaultRef.current = vault;
+  const dropRef = useRef<Drop | null>(null);
+  const altRef = useRef(false);
+  const pointer = useRef({ x: 0, y: 0 });
+  const queue = useRef<Record<string, Promise<unknown>>>({});
+  const nextId = useRef(0);
+  const restored = useRef(false);
+  const scroller = useRef<HTMLDivElement>(null);
 
-  // Delete confirmation
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-
-  // Drag state
-  const [activeTrack, setActiveTrack] = useState<Track | null>(null);
-  const [activeFromBoard, setActiveFromBoard] = useState<string | null>(null);
-  const [overBoard, setOverBoard] = useState<string | null>(null);
-
-  // Persistent top toast for load-level issues (kept separate from per-action snackbar)
-  const [topToast, setTopToast] = useState<{ kind: "info" | "error"; msg: string } | null>(null);
-
-  // Bottom snackbar — Spotify-style. Items queue; one shows at a time.
-  const [snackQueue, setSnackQueue] = useState<SnackbarItem[]>([]);
-  const snackbarIdRef = useRef(0);
-
-  // Toolbar toggles
-  const [highlightDups, setHighlightDups] = useState(false);
-
-  // Genre state per board
-  const [boardGenres, setBoardGenres] = useState<Record<string, GenresState>>({});
-  const [genresOpen, setGenresOpen] = useState<Record<string, boolean>>({});
-  const [genresExpanded, setGenresExpanded] = useState<Record<string, boolean>>({});
-
-  // Modifier-key state
-  const altKeyRef = useRef(false);
-  const [altKeyDown, setAltKeyDown] = useState(false);
-
-  // Per-board mutation queue — serializes API calls per playlist so concurrent drags
-  // don't race on snapshot_id.
-  const mutationQueueRef = useRef<Record<string, Promise<unknown>>>({});
-
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
-
-  // ---- Load all playlists once ----
+  // ---- messages ----
+  const say = useCallback((kind: Snack["kind"], text: string) => {
+    setSnacks((q) => {
+      const item = { id: ++nextId.current, kind, text };
+      // Errors are never dropped and are shown at once: a plain message still waiting or
+      // on screen ("Moved…") would be wrong by then. A newer plain message replaces an older one.
+      if (kind === "error") return [...q.filter((s) => s.kind === "error"), item];
+      if (q.length > 0 && q[q.length - 1].kind === "info") return [...q.slice(0, -1), item];
+      return [...q, item];
+    });
+  }, []);
+  const snack = snacks[0];
   useEffect(() => {
-    if (authLoading) return;
-    if (!isSpotifyConnected || !spotifyCode) {
-      navigate("/");
-      return;
-    }
-    setLoadingPlaylists(true);
-    fetchPlaylists(spotifyCode)
-      .then(setAllPlaylists)
-      .catch((e) => setTopToast({ kind: "error", msg: `Couldn't load playlists: ${e.message}` }))
-      .finally(() => setLoadingPlaylists(false));
-  }, [authLoading, isSpotifyConnected, spotifyCode, navigate]);
+    if (!snack) return;
+    const timer = setTimeout(() => setSnacks((q) => q.filter((s) => s.id !== snack.id)), snack.kind === "error" ? 7000 : 3500);
+    return () => clearTimeout(timer);
+  }, [snack]);
 
-  // ---- Modifier key tracking ----
+  // ---- every read and change of a playlist waits for the one before it ----
+  const enqueue = useCallback(<T,>(ids: string[], run: () => Promise<T>): Promise<T> => {
+    const before = ids.map((id) => queue.current[id] ?? Promise.resolve());
+    const chain = Promise.allSettled(before).then(run);
+    const settled = chain.catch(() => undefined);
+    for (const id of ids) queue.current[id] = settled;
+    return chain;
+  }, []);
+
+  // ---- loading ----
+  const loadBoard = useCallback(async (id: string) => {
+    try {
+      const details = await managerApi.playlist(id);
+      setBoards((b) => (b[id] ? { ...b, [id]: { ...details, status: "ready" } } : b));
+      setPlaylists((ps) => ps.map((p) => (p.id === id ? { ...p, tracks_total: details.tracks_total, name: details.name } : p)));
+    } catch (e) {
+      const error = reason(e);
+      setBoards((b) => (b[id] ? { ...b, [id]: { ...b[id], status: "error", error } } : b));
+    }
+  }, []);
+
+  const reload = useCallback(
+    (ids: string[]) => {
+      for (const id of ids) enqueue([id], () => (boardsRef.current[id] ? loadBoard(id) : Promise.resolve()));
+    },
+    [enqueue, loadBoard]
+  );
+
+  const pin = useCallback(
+    (playlist: ManagerPlaylist) => {
+      if (boardsRef.current[playlist.id] || orderRef.current.includes(playlist.id)) return;
+      if (orderRef.current.length >= MAX_BOARDS) {
+        say("error", `${MAX_BOARDS} playlists are pinned. Unpin one to add another.`);
+        return;
+      }
+      setBoards((b) => ({
+        ...b,
+        [playlist.id]: {
+          id: playlist.id, name: playlist.name, image: playlist.image, editable: playlist.editable,
+          tracks_total: playlist.tracks_total, truncated: false, tracks: [], status: "loading",
+        },
+      }));
+      setOrder((o) => (o.includes(playlist.id) ? o : [...o, playlist.id]));
+      enqueue([playlist.id], () => loadBoard(playlist.id));
+    },
+    [enqueue, loadBoard, say]
+  );
+
+  const loadPlaylists = useCallback(async () => {
+    setList({ status: "loading" });
+    try {
+      const all = await managerApi.playlists();
+      setPlaylists(all);
+      setList({ status: "ready" });
+      if (!restored.current) {
+        restored.current = true;
+        const byId = new Map(all.map((p) => [p.id, p]));
+        for (const id of readSaved().pinned.slice(0, MAX_BOARDS)) {
+          const saved = byId.get(id);
+          if (saved) pin(saved);
+        }
+      }
+    } catch (e) {
+      setList({ status: "error", error: reason(e) });
+    }
+  }, [pin]);
+
   useEffect(() => {
-    function down(e: KeyboardEvent) {
-      if (e.altKey && !altKeyRef.current) {
-        altKeyRef.current = true;
-        setAltKeyDown(true);
+    loadPlaylists();
+  }, [loadPlaylists]);
+
+  // Remember what was pinned and which playlists are vaults, once the first load is done.
+  useEffect(() => {
+    if (!restored.current) return;
+    const vaults = Object.keys(vault).filter((id) => vault[id]);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ pinned: order, vault: vaults }));
+  }, [order, vault]);
+
+  // ---- derived ----
+  const elsewhere = useMemo(() => boardsByTrack(order.map((id) => boards[id]).filter(Boolean)), [order, boards]);
+  const boardNames = useMemo(() => Object.fromEntries(order.map((id) => [id, boards[id]?.name ?? ""])), [order, boards]);
+
+  // ---- keys ----
+  useEffect(() => {
+    const sync = (e: KeyboardEvent) => {
+      if (altRef.current !== e.altKey) {
+        altRef.current = e.altKey;
+        setAltDown(e.altKey);
       }
-    }
-    function up(e: KeyboardEvent) {
-      if (!e.altKey && altKeyRef.current) {
-        altKeyRef.current = false;
-        setAltKeyDown(false);
-      }
-    }
-    function blur() {
-      altKeyRef.current = false;
-      setAltKeyDown(false);
-    }
-    window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
+    };
+    const blur = () => {
+      altRef.current = false;
+      setAltDown(false);
+    };
+    window.addEventListener("keydown", sync);
+    window.addEventListener("keyup", sync);
     window.addEventListener("blur", blur);
     return () => {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
+      window.removeEventListener("keydown", sync);
+      window.removeEventListener("keyup", sync);
       window.removeEventListener("blur", blur);
     };
   }, []);
-
-  // ---- Snackbar queue lifecycle ----
   useEffect(() => {
-    if (snackQueue.length === 0) return;
-    const t = setTimeout(() => {
-      setSnackQueue((q) => q.slice(1));
-    }, SNACKBAR_DURATION_MS);
-    return () => clearTimeout(t);
-  }, [snackQueue]);
+    if (!selection || picker || confirm) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setSelection(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selection, picker, confirm]);
 
-  const showSnack = useCallback((kind: "info" | "error", msg: string) => {
-    setSnackQueue((q) => [...q, { id: ++snackbarIdRef.current, kind, msg }]);
+  // ---- changes: shown at once, then sent to Tidal ----
+  const patchMeta = useCallback((summaries: (ManagerPlaylist | null)[]) => {
+    const known = summaries.filter((s): s is ManagerPlaylist => s !== null);
+    setBoards((b) => {
+      const next = { ...b };
+      for (const s of known) if (next[s.id]) next[s.id] = { ...next[s.id], tracks_total: s.tracks_total, name: s.name };
+      return next;
+    });
+    setPlaylists((ps) => ps.map((p) => known.find((s) => s.id === p.id) ?? p));
   }, []);
 
-  // ---- Mutation queue helper ----
-  const enqueueMutation = useCallback(
-    <T,>(boardIds: string[], fn: () => Promise<T>): Promise<T> => {
-      const previous = boardIds.map((id) => mutationQueueRef.current[id] || Promise.resolve());
-      const chain = Promise.allSettled(previous).then(() => fn());
-      // Catch so a single failure doesn't break the chain for subsequent mutations.
-      const safe = chain.catch(() => undefined);
-      for (const id of boardIds) {
-        mutationQueueRef.current[id] = safe;
+  /** A change was refused or failed: show what Tidal really has, and say why. */
+  const recover = useCallback(
+    (ids: string[], error: unknown, action: string) => {
+      const names = ids.map((id) => `“${boardsRef.current[id]?.name ?? "The playlist"}”`).join(" and ");
+      if (error instanceof ApiError && error.message === "playlist_changed") {
+        say("error", `${names} changed in Tidal, so nothing was ${action}. Showing the current version.`);
+      } else {
+        say("error", `Nothing was ${action}. ${reason(error)}`);
       }
-      return chain;
+      reload(ids);
     },
+    [reload, say]
+  );
+
+  const reorder = useCallback(
+    (boardId: string, uids: string[], toIndex: number) => {
+      const board = boardsRef.current[boardId];
+      if (!board || board.status !== "ready" || !board.editable) return;
+      const { items, tracks } = refsFor(board, uids);
+      const indices = items.map((item) => item.index);
+      if (items.length === 0 || isNoopMove(indices, toIndex)) return;
+      setBoards((b) => ({ ...b, [boardId]: { ...b[boardId], tracks: moveWithin(b[boardId].tracks, indices, toIndex) } }));
+      const place = landingIndex(indices, toIndex) + 1;
+      say("info", items.length === 1 ? `Moved “${tracks[0].name}” to #${place}` : `Moved ${songs(items.length)} to #${place}`);
+      enqueue([boardId], () => managerApi.reorder(boardId, items, toIndex)).then(
+        (result) => patchMeta([result.playlist]),
+        (error) => recover([boardId], error, "moved")
+      );
+    },
+    [enqueue, patchMeta, recover, say]
+  );
+
+  const transfer = useCallback(
+    (sourceId: string, uids: string[], target: { id: string; name: string }, wantsCopy: boolean, toIndex?: number) => {
+      const source = boardsRef.current[sourceId];
+      if (!source || source.status !== "ready" || sourceId === target.id) return;
+      const copy = wantsCopy || !source.editable;
+      const { items, tracks } = refsFor(source, uids);
+      if (items.length === 0) return;
+      const targetBoard = boardsRef.current[target.id];
+      const expected = targetBoard?.status === "ready" ? incoming(tracks, new Set(targetBoard.tracks.map((t) => t.id))) : null;
+
+      setBoards((b) => {
+        const next = { ...b };
+        if (expected && next[target.id]) {
+          const fresh = expected.map((track) => ({ ...track, uid: `local-${++nextId.current}` }));
+          next[target.id] = { ...next[target.id], tracks: insertAt(next[target.id].tracks, fresh, toIndex ?? next[target.id].tracks.length) };
+        }
+        if (!copy) next[sourceId] = { ...next[sourceId], tracks: withoutIndices(next[sourceId].tracks, items.map((i) => i.index)) };
+        return next;
+      });
+      setSelection((s) => (s?.boardId === sourceId ? null : s));
+
+      enqueue([sourceId, target.id], () => managerApi.transfer({ sourceId, targetId: target.id, items, copy, toIndex })).then(
+        (result) => {
+          patchMeta([result.target, result.source]);
+          const told = describeTransfer(
+            { added: result.added.length, already: result.already_in_target.length, failed: result.failed.length, removeFailed: result.remove_failed },
+            { copy, source: source.name, target: target.name, firstName: tracks[0].name }
+          );
+          say(told.kind, told.text);
+          // If Tidal did something other than what was drawn, draw what Tidal has.
+          const differs = result.remove_failed || result.failed.length > 0 || (expected !== null && expected.length !== result.added.length);
+          if (differs) reload([sourceId, target.id]);
+          else if (expected === null) reload([target.id]);
+        },
+        (error) => recover([sourceId, target.id], error, copy ? "copied" : "moved")
+      );
+    },
+    [enqueue, patchMeta, recover, reload, say]
+  );
+
+  const removeSongs = useCallback(
+    (boardId: string, uids: string[]) => {
+      const board = boardsRef.current[boardId];
+      if (!board || board.status !== "ready" || !board.editable || vaultRef.current[boardId]) return;
+      const { items } = refsFor(board, uids);
+      if (items.length === 0) return;
+      setBoards((b) => ({ ...b, [boardId]: { ...b[boardId], tracks: withoutIndices(b[boardId].tracks, items.map((i) => i.index)) } }));
+      setSelection((s) => (s?.boardId === boardId ? null : s));
+      enqueue([boardId], () => managerApi.remove(boardId, items)).then(
+        (result) => {
+          patchMeta([result.playlist]);
+          say("info", `Removed ${songs(items.length)} from “${board.name}”`);
+        },
+        (error) => recover([boardId], error, "removed")
+      );
+    },
+    [enqueue, patchMeta, recover, say]
+  );
+
+  // ---- board actions (stable, so boards that did not change do not redraw) ----
+  const unpin = useCallback((id: string) => {
+    setOrder((o) => o.filter((x) => x !== id));
+    setBoards((b) => {
+      const next = { ...b };
+      delete next[id];
+      return next;
+    });
+    setSelection((s) => (s?.boardId === id ? null : s));
+    setFilters((f) => {
+      const next = { ...f };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
+  const toggleVault = useCallback(
+    (id: string) => {
+      const on = !vaultRef.current[id];
+      setVault((v) => ({ ...v, [id]: on }));
+      if (!on) setFilters((f) => (f[id]?.unsorted ? { ...f, [id]: { ...f[id], unsorted: false } } : f));
+      const name = boardsRef.current[id]?.name ?? "This playlist";
+      say("info", on ? `“${name}” is a vault: songs you take from it are copied, and nothing is removed from it.` : `“${name}” is no longer a vault.`);
+    },
+    [say]
+  );
+
+  const setFilter = useCallback((id: string, next: BoardFilter) => setFilters((f) => ({ ...f, [id]: next })), []);
+  const select = useCallback(
+    (boardId: string, uids: Set<string>, anchor: string | null) => setSelection(uids.size === 0 ? null : { boardId, uids, anchor }),
     []
   );
+  const askDelete = useCallback((boardId: string) => setConfirm({ kind: "delete", boardId }), []);
+  const reloadOne = useCallback(
+    (id: string) => {
+      setBoards((b) => (b[id] ? { ...b, [id]: { ...b[id], status: "loading", error: undefined } } : b));
+      reload([id]);
+    },
+    [reload]
+  );
+  const nudge = useCallback(
+    (boardId: string, uid: string, direction: -1 | 1) => {
+      const board = boardsRef.current[boardId];
+      const index = board?.tracks.findIndex((t) => t.uid === uid) ?? -1;
+      if (!board || index < 0) return;
+      if (direction === -1 && index > 0) reorder(boardId, [uid], index - 1);
+      if (direction === 1 && index < board.tracks.length - 1) reorder(boardId, [uid], index + 2);
+    },
+    [reorder]
+  );
 
-  // ==================== BOARD MGMT ====================
+  // ---- dragging ----
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
-  async function addBoard(playlistId: string) {
-    if (!spotifyCode) return;
-    if (boards[playlistId]) return;
-    if (boardOrder.length >= MAX_BOARDS) {
-      setTopToast({ kind: "error", msg: `You can pin at most ${MAX_BOARDS} playlists.` });
-      return;
+  const findDrop = useCallback((): Drop | null => {
+    const { x, y } = pointer.current;
+    const under = document.elementFromPoint(x, y);
+    const boardEl = under?.closest<HTMLElement>("[data-board-id]");
+    if (!under || !boardEl) return null;
+    const boardId = boardEl.dataset.boardId!;
+    const board = boardsRef.current[boardId];
+    if (!board || board.status !== "ready" || !board.editable) return null;
+    const rowEl = under.closest<HTMLElement>("[data-row-index]");
+    if (rowEl) {
+      const rect = rowEl.getBoundingClientRect();
+      const after = y > rect.top + rect.height / 2 ? 1 : 0;
+      return { boardId, index: Number(rowEl.dataset.rowIndex) + after, line: Number(rowEl.dataset.rowPos) + after };
     }
-    const stub = allPlaylists.find((p) => p.id === playlistId);
-    setBoards((b) => ({
-      ...b,
-      [playlistId]: {
-        id: playlistId,
-        name: stub?.name ?? "Loading…",
-        snapshot_id: "",
-        is_owner: false,
-        tracks_total: stub?.tracks_total ?? 0,
-        tracks: [],
-        image: stub?.image,
-        loading: true,
-      },
-    }));
-    setBoardOrder((o) => [...o, playlistId]);
+    return { boardId, index: Number(boardEl.dataset.boardCount), line: Number(boardEl.dataset.boardRows) };
+  }, []);
 
-    try {
-      const details = await fetchPlaylistDetails(spotifyCode, playlistId);
-      setBoards((b) => ({ ...b, [playlistId]: { ...details, loading: false } }));
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "Could not load this playlist";
-      setBoards((b) => ({
-        ...b,
-        [playlistId]: { ...b[playlistId], loading: false, error: message },
-      }));
-    }
-  }
-
-  function removeBoard(playlistId: string) {
-    setBoardOrder((o) => o.filter((id) => id !== playlistId));
-    setBoards((b) => {
-      const next = { ...b };
-      delete next[playlistId];
-      return next;
-    });
-    delete mutationQueueRef.current[playlistId];
-  }
-
-  async function handleCreate() {
-    if (!spotifyCode || !newName.trim()) return;
-    setCreating(true);
-    try {
-      const created = await createSpotifyPlaylist(spotifyCode, newName.trim());
-      setAllPlaylists((ps) => [
-        { id: created.id, name: created.name, tracks_total: 0, image: created.image, owner: created.owner ?? "" },
-        ...ps,
-      ]);
-      setBoards((b) => ({
-        ...b,
-        [created.id]: {
-          id: created.id,
-          name: created.name,
-          snapshot_id: created.snapshot_id ?? "",
-          image: created.image,
-          owner: created.owner,
-          is_owner: true,
-          tracks_total: 0,
-          tracks: [],
-        },
-      }));
-      setBoardOrder((o) => (o.includes(created.id) ? o : [...o, created.id]));
-      setNewName("");
-      setShowCreate(false);
-      showSnack("info", `Created "${created.name}"`);
-    } catch (e) {
-      showSnack("error", `Couldn't create playlist: ${e instanceof Error ? e.message : "unknown error"}`);
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  async function handleDelete(playlistId: string) {
-    if (!spotifyCode) return;
-    setDeleting(true);
-    try {
-      const name = boards[playlistId]?.name ?? "playlist";
-      await deleteSpotifyPlaylist(spotifyCode, playlistId);
-      removeBoard(playlistId);
-      setAllPlaylists((ps) => ps.filter((p) => p.id !== playlistId));
-      setConfirmDelete(null);
-      showSnack("info", `Deleted "${name}"`);
-    } catch (e) {
-      showSnack("error", `Couldn't delete: ${e instanceof Error ? e.message : "unknown error"}`);
-    } finally {
-      setDeleting(false);
-    }
-  }
-
-  // ==================== GENRES ====================
-
-  function toggleGenres(boardId: string) {
-    setGenresOpen((o) => ({ ...o, [boardId]: !o[boardId] }));
-    if (!boardGenres[boardId] && spotifyCode) {
-      setBoardGenres((g) => ({ ...g, [boardId]: { status: "loading" } }));
-      fetchPlaylistGenres(spotifyCode, boardId).then(
-        (data) => setBoardGenres((g) => ({ ...g, [boardId]: { status: "ready", data } })),
-        (err) => setBoardGenres((g) => ({ ...g, [boardId]: { status: "error", message: err.message } }))
-      );
-    }
-  }
-
-  // ==================== DUP DETECTION ====================
-
-  // For each board: set of track ids that appear >1 times within that board
-  const withinDupCounts = useMemo(() => {
-    const out: Record<string, Map<string, number>> = {};
-    for (const id of boardOrder) {
-      const counts = new Map<string, number>();
-      for (const t of boards[id]?.tracks ?? []) {
-        const tid = t.id;
-        if (tid) counts.set(tid, (counts.get(tid) || 0) + 1);
+  useEffect(() => {
+    if (!drag) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const next = findDrop();
+      const prev = dropRef.current;
+      if (prev?.boardId === next?.boardId && prev?.index === next?.index && prev?.line === next?.line) return;
+      dropRef.current = next;
+      setDrop(next);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    const move = (e: PointerEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+      // The pointer also knows whether ⌥ is held, even if the key went down elsewhere.
+      if (e.pointerType === "mouse" && altRef.current !== e.altKey) {
+        altRef.current = e.altKey;
+        setAltDown(e.altKey);
       }
-      out[id] = counts;
-    }
-    return out;
-  }, [boards, boardOrder]);
-
-  // For each track id: set of board ids it appears in (across pinned playlists)
-  const crossBoardMap = useMemo(() => {
-    const m = new Map<string, Set<string>>();
-    for (const id of boardOrder) {
-      const seen = new Set<string>();
-      for (const t of boards[id]?.tracks ?? []) {
-        if (!t.id) continue;
-        // Only count one occurrence per board for cross-board purposes
-        if (seen.has(t.id)) continue;
-        seen.add(t.id);
-        let set = m.get(t.id);
-        if (!set) {
-          set = new Set();
-          m.set(t.id, set);
-        }
-        set.add(id);
-      }
-    }
-    return m;
-  }, [boards, boardOrder]);
-
-  const dupSummary = useMemo(() => {
-    let within = 0;
-    for (const id of boardOrder) {
-      withinDupCounts[id]?.forEach((c) => {
-        if (c > 1) within += c - 1; // count extra copies, not the originals
-      });
-    }
-    let across = 0;
-    crossBoardMap.forEach((set) => {
-      if (set.size > 1) across++;
-    });
-    return { within, across };
-  }, [boardOrder, withinDupCounts, crossBoardMap]);
-
-  // ==================== DRAG HANDLERS ====================
-
-  function findBoardOfTrack(trackKey: string): string | null {
-    for (const id of boardOrder) {
-      if (boards[id].tracks.some((t) => trackKey === keyOf(id, t))) return id;
-    }
-    return null;
-  }
+      schedule();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("scroll", schedule, true);
+    schedule();
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("scroll", schedule, true);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [drag, findDrop]);
 
   function onDragStart(e: DragStartEvent) {
-    const id = String(e.active.id);
-    const board = findBoardOfTrack(id);
-    if (!board) return;
-    const track = boards[board].tracks.find((t) => keyOf(board, t) === id);
-    if (!track) return;
-    setActiveTrack(track);
-    setActiveFromBoard(board);
+    const data = e.active.data.current as { boardId: string; uid: string } | undefined;
+    const board = data && boardsRef.current[data.boardId];
+    if (!data || !board || board.status !== "ready") return;
+    const start = e.activatorEvent as PointerEvent;
+    pointer.current = { x: start.clientX, y: start.clientY };
+    let uids = [data.uid];
+    if (selection?.boardId === data.boardId && selection.uids.has(data.uid)) {
+      uids = board.tracks.filter((t) => selection.uids.has(t.uid)).map((t) => t.uid);
+    } else if (selection) {
+      setSelection(null);
+    }
+    dropRef.current = null;
+    setDrop(null);
+    setDrag({ boardId: data.boardId, uids });
   }
 
-  function onDragOver(e: DragOverEvent) {
-    if (!e.over) return setOverBoard(null);
-    const overId = String(e.over.id);
-    if (boards[overId]) {
-      setOverBoard(overId);
+  function endDrag(apply: boolean) {
+    const from = drag;
+    // The last pointer position decides, even if the line has not been redrawn yet.
+    const to = apply ? findDrop() : null;
+    dropRef.current = null;
+    setDrag(null);
+    setDrop(null);
+    if (!from || !to) return;
+    if (to.boardId === from.boardId) {
+      reorder(from.boardId, from.uids, to.index);
+    } else {
+      const target = boardsRef.current[to.boardId];
+      if (target) transfer(from.boardId, from.uids, target, altRef.current || !!vaultRef.current[from.boardId], to.index);
+    }
+  }
+
+  // ---- the phone shows one playlist at a time; keep track of which ----
+  useEffect(() => {
+    const root = scroller.current;
+    if (!root || order.length === 0) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const shown = entries.filter((entry) => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (shown) setActiveBoard((shown.target as HTMLElement).dataset.boardId ?? null);
+      },
+      { root, threshold: 0.6 }
+    );
+    root.querySelectorAll("[data-board-id]").forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, [order]);
+
+  const showBoard = useCallback((id: string) => {
+    scroller.current
+      ?.querySelector(`[data-board-id="${CSS.escape(id)}"]`)
+      ?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }, []);
+
+  // A playlist pinned by hand scrolls into view; the ones restored on load do not.
+  const justPinned = useRef<string | null>(null);
+  useEffect(() => {
+    if (!justPinned.current || !order.includes(justPinned.current)) return;
+    showBoard(justPinned.current);
+    justPinned.current = null;
+  }, [order, showBoard]);
+
+  function pinByHand(playlist: ManagerPlaylist) {
+    justPinned.current = playlist.id;
+    pin(playlist);
+  }
+
+  // ---- dialogs ----
+  async function createPlaylist(name: string): Promise<ManagerPlaylist> {
+    try {
+      const created = await managerApi.create(name);
+      setPlaylists((ps) => [created, ...ps]);
+      return created;
+    } catch (e) {
+      throw new Error(e instanceof ApiError ? e.detail ?? e.message : "Could not create the playlist.");
+    }
+  }
+
+  function sendSelection(target: ManagerPlaylist, copy: boolean) {
+    if (!selection) return;
+    const uids = [...selection.uids];
+    setPicker(null);
+    transfer(selection.boardId, uids, target, copy || !!vault[selection.boardId]);
+  }
+
+  async function runConfirm() {
+    if (!confirm) return;
+    const { boardId } = confirm;
+    if (confirm.kind === "remove") {
+      removeSongs(boardId, confirm.uids);
+      setConfirm(null);
       return;
     }
-    const b = findBoardOfTrack(overId);
-    if (b) setOverBoard(b);
-  }
-
-  async function onDragEnd(e: DragEndEvent) {
-    const activeId = String(e.active.id);
-    const overId = e.over ? String(e.over.id) : null;
-
-    const fromBoard = activeFromBoard;
-    const draggedTrack = activeTrack;
-    const wantsCopy = altKeyRef.current;
-    setActiveTrack(null);
-    setActiveFromBoard(null);
-    setOverBoard(null);
-
-    if (!overId || !fromBoard || !draggedTrack || !spotifyCode) return;
-    const targetBoard = boards[overId] ? overId : findBoardOfTrack(overId);
-    if (!targetBoard) return;
-
-    // ---- Reorder within same board ----
-    if (targetBoard === fromBoard) {
-      if (activeId === overId) return;
-      if (wantsCopy) {
-        showSnack("info", "Within a playlist, drag reorders — copy doesn't apply.");
-      }
-      const board = boards[fromBoard];
-      const oldIndex = board.tracks.findIndex((t) => keyOf(fromBoard, t) === activeId);
-      const newIndex = board.tracks.findIndex((t) => keyOf(fromBoard, t) === overId);
-      if (oldIndex < 0 || newIndex < 0) return;
-      if (!board.is_owner) {
-        showSnack("error", "You don't own this playlist — read-only.");
-        return;
-      }
-      const prevTracks = board.tracks;
-      const reordered = arrayMove(prevTracks, oldIndex, newIndex);
-      const trackName = draggedTrack.name;
-      setBoards((b) => ({ ...b, [fromBoard]: { ...b[fromBoard], tracks: reordered } }));
-
-      // Spotify reorder math:
-      // - range_start = current index of the item BEFORE removal
-      // - insert_before = target index in the BEFORE-removal coordinate system
-      // Moving DOWN: target index in the resulting list is `newIndex`, but since we
-      // count before removal we need newIndex + 1.
-      // Moving UP: insert_before == newIndex.
-      const insertBefore = newIndex > oldIndex ? newIndex + 1 : newIndex;
-      const snapBefore = board.snapshot_id;
-
-      enqueueMutation([fromBoard], async () => {
-        try {
-          const result = await reorderPlaylistTracks(
-            spotifyCode,
-            fromBoard,
-            oldIndex,
-            insertBefore,
-            1,
-            snapBefore
-          );
-          setBoards((b) => ({
-            ...b,
-            [fromBoard]: { ...b[fromBoard], snapshot_id: result.snapshot_id ?? b[fromBoard].snapshot_id },
-          }));
-          showSnack("info", `Moved "${trackName}" #${oldIndex + 1} → #${newIndex + 1} in "${board.name}"`);
-        } catch (err) {
-          setBoards((b) => ({ ...b, [fromBoard]: { ...b[fromBoard], tracks: prevTracks } }));
-          showSnack("error", `Reorder failed: ${err instanceof Error ? err.message : "unknown error"}`);
-        }
+    const name = boards[boardId]?.name ?? "the playlist";
+    setBusy(true);
+    try {
+      await enqueue([boardId], () => managerApi.delete(boardId));
+      unpin(boardId);
+      setPlaylists((ps) => ps.filter((p) => p.id !== boardId));
+      setVault((v) => {
+        const next = { ...v };
+        delete next[boardId];
+        return next;
       });
-      return;
+      say("info", `Deleted “${name}”`);
+    } catch (e) {
+      say("error", `“${name}” was not deleted. ${reason(e)}`);
+    } finally {
+      setBusy(false);
+      setConfirm(null);
     }
-
-    // ---- Move/copy across boards ----
-    const source = boards[fromBoard];
-    const target = boards[targetBoard];
-    if (!target.is_owner) {
-      showSnack("error", "Target playlist is read-only — you don't own it.");
-      return;
-    }
-    if (!draggedTrack.uri) {
-      showSnack("error", "Local files can't be moved.");
-      return;
-    }
-    const forcedCopy = !source.is_owner;
-    const copyOnly = wantsCopy || forcedCopy;
-
-    let insertIndex = target.tracks.length;
-    if (overId !== targetBoard) {
-      const overIdx = target.tracks.findIndex((t) => keyOf(targetBoard, t) === overId);
-      if (overIdx >= 0) insertIndex = overIdx;
-    }
-
-    const prevSourceTracks = source.tracks;
-    const prevTargetTracks = target.tracks;
-    const trackName = draggedTrack.name;
-    const sourceName = source.name;
-    const targetName = target.name;
-
-    setBoards((b) => {
-      const next = { ...b };
-      const newTarget = [...prevTargetTracks];
-      newTarget.splice(insertIndex, 0, draggedTrack);
-      next[targetBoard] = { ...target, tracks: newTarget };
-      if (!copyOnly) {
-        next[fromBoard] = {
-          ...source,
-          tracks: prevSourceTracks.filter((t) => keyOf(fromBoard, t) !== activeId),
-        };
-      }
-      return next;
-    });
-
-    const sourceSnap = source.snapshot_id;
-    enqueueMutation([fromBoard, targetBoard], async () => {
-      try {
-        const result = await moveTracksBetweenPlaylists({
-          code: spotifyCode,
-          sourcePlaylistId: fromBoard,
-          targetPlaylistId: targetBoard,
-          trackUris: [draggedTrack.uri!],
-          sourceSnapshotId: sourceSnap,
-          targetPosition: insertIndex,
-          copyOnly,
-        });
-        setBoards((b) => ({
-          ...b,
-          [fromBoard]: { ...b[fromBoard], snapshot_id: result.source_snapshot_id ?? b[fromBoard].snapshot_id },
-          [targetBoard]: { ...b[targetBoard], snapshot_id: result.target_snapshot_id ?? b[targetBoard].snapshot_id },
-        }));
-        if (copyOnly) {
-          showSnack(
-            "info",
-            forcedCopy && !wantsCopy
-              ? `Copied "${trackName}" to "${targetName}" (you don't own the source)`
-              : `Copied "${trackName}" to "${targetName}"`
-          );
-        } else {
-          showSnack("info", `Moved "${trackName}" from "${sourceName}" to "${targetName}"`);
-        }
-      } catch (err) {
-        setBoards((b) => ({
-          ...b,
-          [fromBoard]: { ...b[fromBoard], tracks: prevSourceTracks },
-          [targetBoard]: { ...b[targetBoard], tracks: prevTargetTracks },
-        }));
-        showSnack(
-          "error",
-          `${copyOnly ? "Copy" : "Move"} failed: ${err instanceof Error ? err.message : "unknown error"}`
-        );
-      }
-    });
   }
 
-  // ==================== RENDER ====================
-
-  const excludeIds = useMemo(() => Object.keys(boards), [boards]);
-  const showCopyMode = activeTrack !== null && overBoard !== null && overBoard !== activeFromBoard && altKeyDown;
-  const showMoveMode = activeTrack !== null && overBoard !== null && overBoard !== activeFromBoard && !altKeyDown;
-  const activeSnack = snackQueue[0];
+  // ---- render ----
+  const selBoard = selection ? boards[selection.boardId] : undefined;
+  const selLocked = !selBoard?.editable || !!(selection && vault[selection.boardId]);
+  const dragBoard = drag ? boards[drag.boardId] : undefined;
+  const dragTrack = drag && dragBoard ? dragBoard.tracks.find((t) => t.uid === drag.uids[0]) : undefined;
+  const dragForcedCopy = !!drag && (!!vault[drag.boardId] || !dragBoard?.editable);
+  const overOther = !!drag && !!drop && drop.boardId !== drag.boardId;
+  const dragging = useMemo(() => new Set(drag?.uids ?? []), [drag]);
+  const full = order.length >= MAX_BOARDS;
 
   return (
-    <div className="p-6 h-full flex flex-col" style={{ background: "var(--bg-cream)" }}>
-      <header className="mb-4 flex items-center justify-between gap-3 flex-wrap">
-        <div>
-          <h1 className="font-display text-2xl font-semibold" style={{ color: "var(--text-dark)" }}>
-            Playlist Manager
-          </h1>
-          <p className="text-sm" style={{ color: "var(--text-medium)" }}>
-            Pin up to {MAX_BOARDS} playlists. Drag tracks to reorder or move between them.
-          </p>
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          <button
-            onClick={() => setHighlightDups((v) => !v)}
-            className="flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium"
-            style={{
-              background: highlightDups ? "var(--green-primary)" : "var(--bg-warm)",
-              color: highlightDups ? "white" : "var(--text-dark)",
-              border: "1px solid var(--border-light)",
-            }}
-            title="Highlight duplicates within and across pinned playlists"
-          >
-            <Copyright className="w-4 h-4" />
-            {highlightDups ? "Hide dups" : "Highlight dups"}
-          </button>
-          <button
-            onClick={() => setShowCreate(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl font-medium"
-            style={{ background: "var(--bg-warm)", color: "var(--text-dark)", border: "1px solid var(--border-light)" }}
-          >
-            <Plus className="w-4 h-4" />
-            New playlist
-          </button>
-          <button
-            onClick={() => setShowPicker(true)}
-            disabled={loadingPlaylists || boardOrder.length >= MAX_BOARDS}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl font-medium disabled:opacity-50"
-            style={{ background: "var(--green-primary)", color: "white" }}
-          >
-            <Plus className="w-4 h-4" />
-            Pin playlist {boardOrder.length > 0 && `(${boardOrder.length}/${MAX_BOARDS})`}
-          </button>
-        </div>
+    <div className="h-full min-w-0 flex flex-col p-4 sm:p-6" style={{ background: "var(--bg-cream)" }}>
+      <header className="flex items-center gap-3 mb-3 sm:mb-4">
+        <h1 className="font-display text-2xl font-semibold leading-tight flex-1 min-w-0 truncate" style={{ color: "var(--text-dark)" }}>
+          Playlist Manager
+        </h1>
+        {order.length > 0 && (
+          <>
+            <span className="hidden sm:inline text-sm" style={{ color: "var(--text-medium)" }}>
+              {order.length} of {MAX_BOARDS} pinned
+            </span>
+            <button
+              type="button"
+              className="mgr-btn"
+              data-variant="primary"
+              onClick={() => setPicker({ mode: "pin" })}
+              disabled={full}
+              title={full ? `${MAX_BOARDS} playlists are pinned. Unpin one to add another.` : undefined}
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Add playlist
+            </button>
+          </>
+        )}
       </header>
 
-      {/* Always-visible hint */}
-      <div
-        className="mb-3 flex items-center gap-2 px-3 py-2 rounded-lg text-xs"
-        style={{ background: "var(--bg-warm)", color: "var(--text-medium)", border: "1px solid var(--border-light)" }}
-      >
-        <Copy className="w-3.5 h-3.5" />
-        <span>
-          Tip: drag a track across playlists to <strong>move</strong> it. Hold{" "}
-          <kbd
-            className="px-1.5 py-0.5 rounded text-[10px] font-mono"
-            style={{ background: "var(--bg-cream)", border: "1px solid var(--border-light)" }}
-          >
-            {COPY_MODIFIER_LABEL}
-          </kbd>{" "}
-          to <strong>copy</strong> instead (keep it in both).
-        </span>
-      </div>
-
-      {highlightDups && boardOrder.length > 0 && (
-        <div
-          className="mb-3 px-3 py-2 rounded-lg text-xs flex items-center gap-2"
-          style={{ background: "var(--peach)", color: "var(--coral)" }}
-        >
-          <Copyright className="w-3.5 h-3.5" />
-          <span>
-            <strong>{dupSummary.within}</strong> extra copy
-            {dupSummary.within !== 1 ? "ies" : ""} within playlists ·{" "}
-            <strong>{dupSummary.across}</strong> track{dupSummary.across !== 1 ? "s" : ""} shared across pinned
-            playlists
-          </span>
-        </div>
+      {order.length > 1 && (
+        <nav className="sm:hidden flex gap-1.5 overflow-x-auto mb-2 -mx-4 px-4 py-0.5" aria-label="Pinned playlists" style={{ scrollbarWidth: "none" }}>
+          {order.map((id) => (
+            <button
+              key={id}
+              type="button"
+              className="mgr-btn flex-none"
+              style={{ maxWidth: "11rem" }}
+              aria-pressed={activeBoard === id}
+              onClick={() => showBoard(id)}
+            >
+              <span className="truncate">{boards[id]?.name}</span>
+            </button>
+          ))}
+        </nav>
       )}
 
-      {topToast && (
-        <div
-          className="mb-3 flex items-center gap-2 px-4 py-2 rounded-xl text-sm"
-          style={{
-            background: topToast.kind === "error" ? "var(--peach)" : "var(--green-pale)",
-            color: topToast.kind === "error" ? "var(--coral)" : "var(--green-primary)",
-          }}
-        >
-          <AlertCircle className="w-4 h-4" />
-          {topToast.msg}
-          <button onClick={() => setTopToast(null)} className="ml-auto" style={{ color: "inherit" }}>
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {showCreate && (
-        <div
-          className="mb-3 p-3 flex items-center gap-2 rounded-xl"
-          style={{ background: "var(--bg-warm)", border: "1px solid var(--border-light)" }}
-        >
-          <input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="New playlist name"
-            className="flex-1 px-3 py-2 rounded-lg outline-none text-sm"
-            style={{ background: "var(--bg-cream)", border: "1px solid var(--border-light)" }}
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleCreate();
-              if (e.key === "Escape") {
-                setShowCreate(false);
-                setNewName("");
-              }
+      <div className="flex-1 min-h-0">
+        {order.length === 0 ? (
+          <div className="h-full grid place-items-center text-center px-2">
+            {list.status === "loading" ? (
+              <div className="w-full max-w-sm" aria-busy="true" aria-label="Loading your playlists">
+                <div className="mgr-skel mx-auto" style={{ width: "70%", height: 20 }} />
+                <div className="mgr-skel mx-auto mt-3" style={{ width: "90%", height: 12 }} />
+                <div className="mgr-skel mx-auto mt-5" style={{ width: 132, height: 36, borderRadius: 10 }} />
+              </div>
+            ) : list.status === "error" ? (
+              <div className="max-w-sm">
+                <h2 className="font-display text-lg font-semibold mb-2" style={{ color: "var(--text-dark)" }}>Could not load your playlists</h2>
+                <p className="text-sm mb-5" style={{ color: "var(--text-medium)" }}>{list.error}</p>
+                <button type="button" className="mgr-btn" data-variant="primary" onClick={loadPlaylists}>Try again</button>
+              </div>
+            ) : (
+              <div className="max-w-sm">
+                <h2 className="font-display text-lg font-semibold mb-2" style={{ color: "var(--text-dark)" }}>Pin the playlists you want to organise</h2>
+                <p className="text-sm mb-5" style={{ color: "var(--text-medium)" }}>
+                  Put a long playlist next to the smaller ones. Drag songs across, or select several and send them together.
+                </p>
+                <button type="button" className="mgr-btn" data-variant="primary" onClick={() => setPicker({ mode: "pin" })}>
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  Add playlist
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={pointerWithin}
+            onDragStart={onDragStart}
+            onDragEnd={() => endDrag(true)}
+            onDragCancel={() => endDrag(false)}
+            accessibility={{
+              screenReaderInstructions: {
+                draggable:
+                  "To move this song with the keyboard, hold Alt and press the up or down arrow. To send it to another playlist, select it and use the buttons at the bottom of the page.",
+              },
+              announcements: {
+                onDragStart: () => "Picked up.",
+                onDragOver: () => undefined,
+                onDragEnd: () => undefined,
+                onDragCancel: () => "Move cancelled.",
+              },
             }}
-          />
-          <button
-            onClick={handleCreate}
-            disabled={!newName.trim() || creating}
-            className="px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-2 disabled:opacity-50"
-            style={{ background: "var(--green-primary)", color: "white" }}
           >
-            {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-            Create
-          </button>
-          <button
-            onClick={() => {
-              setShowCreate(false);
-              setNewName("");
-            }}
-            className="p-2 rounded-lg"
-            style={{ color: "var(--text-medium)" }}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {boardOrder.length === 0 ? (
-        <EmptyState onAdd={() => setShowPicker(true)} disabled={loadingPlaylists} />
-      ) : (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
-          onDragStart={onDragStart}
-          onDragOver={onDragOver}
-          onDragEnd={onDragEnd}
-        >
-          <div className="flex-1 overflow-x-auto">
-            <div className="flex gap-4 h-full pb-2" style={{ minWidth: "fit-content" }}>
-              {boardOrder.map((id) => (
-                <Board
-                  key={id}
-                  board={boards[id]}
-                  isHighlighted={overBoard === id && activeFromBoard !== id}
-                  onRemove={() => removeBoard(id)}
-                  onDelete={() => setConfirmDelete(id)}
-                  withinDupCounts={withinDupCounts[id] || new Map()}
-                  crossBoardMap={crossBoardMap}
-                  highlightDups={highlightDups}
-                  boardNames={boards}
-                  genresState={boardGenres[id]}
-                  genresOpen={!!genresOpen[id]}
-                  genresExpanded={!!genresExpanded[id]}
-                  onToggleGenres={() => toggleGenres(id)}
-                  onToggleGenresExpanded={() =>
-                    setGenresExpanded((e) => ({ ...e, [id]: !e[id] }))
-                  }
-                />
-              ))}
+            <div ref={scroller} className="mgr-boards">
+              {order.map((id) =>
+                boards[id] ? (
+                  <Board
+                    key={id}
+                    board={boards[id]}
+                    isVault={!!vault[id]}
+                    onToggleVault={toggleVault}
+                    filter={filters[id] ?? NO_FILTER}
+                    onFilter={setFilter}
+                    elsewhere={elsewhere}
+                    boardNames={boardNames}
+                    vaults={vault}
+                    hasOtherBoards={order.length > 1}
+                    selected={selection?.boardId === id ? selection.uids : NONE}
+                    anchorUid={selection?.boardId === id ? selection.anchor : null}
+                    onSelect={select}
+                    dragging={drag?.boardId === id ? dragging : NONE}
+                    dropLine={drop?.boardId === id ? drop.line : null}
+                    isDropTarget={overOther && drop?.boardId === id}
+                    onUnpin={unpin}
+                    onDelete={askDelete}
+                    onReload={reloadOne}
+                    onNudge={nudge}
+                    padBottom={selection?.boardId === id}
+                  />
+                ) : null
+              )}
             </div>
-          </div>
-          <DragOverlay>
-            {activeTrack ? (
-              <div
-                className="px-3 py-2 rounded-lg shadow-lg flex items-center gap-3 relative"
-                style={{ background: "var(--bg-warm)", border: "1px solid var(--border-light)", width: 320 }}
-              >
-                {activeTrack.image ? (
-                  <img src={activeTrack.image} alt="" className="w-8 h-8 rounded" />
-                ) : (
-                  <div
-                    className="w-8 h-8 rounded flex items-center justify-center"
-                    style={{ background: "var(--green-pale)" }}
-                  >
-                    <Music className="w-4 h-4" style={{ color: "var(--green-primary)" }} />
+            <DragOverlay dropAnimation={null} style={{ pointerEvents: "none" }}>
+              {drag && dragTrack && (
+                <div
+                  className="flex items-center gap-2.5 px-2.5 rounded-xl"
+                  style={{ width: 300, height: 52, background: "var(--bg-cream)", border: "1px solid var(--border-light)", boxShadow: "0 8px 24px rgba(0,0,0,0.16)" }}
+                >
+                  <Cover src={dragTrack.image} size={36} />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium leading-tight truncate" style={{ color: "var(--text-dark)" }}>
+                      {drag.uids.length > 1 ? songs(drag.uids.length) : dragTrack.name}
+                    </p>
+                    <p className="text-xs leading-tight mt-0.5 truncate" style={{ color: "var(--text-medium)" }}>
+                      {!overOther
+                        ? drag.uids.length > 1 ? `${dragTrack.name} and ${drag.uids.length - 1} more` : dragTrack.artist
+                        : dragForcedCopy || altDown ? "Copy here" : "Move here · hold ⌥ to copy"}
+                    </p>
                   </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm truncate font-medium">{activeTrack.name}</p>
-                  <p className="text-xs truncate" style={{ color: "var(--text-medium)" }}>
-                    {activeTrack.artist}
-                  </p>
                 </div>
-                {(showCopyMode || showMoveMode) && (
-                  <div
-                    className="absolute -top-3 -right-3 px-2 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 shadow"
-                    style={{
-                      background: showCopyMode ? "var(--blue-accent)" : "var(--green-primary)",
-                      color: "white",
-                    }}
-                  >
-                    {showCopyMode ? <Copy className="w-3 h-3" /> : <Move className="w-3 h-3" />}
-                    {showCopyMode ? "COPY" : "MOVE"}
-                  </div>
-                )}
-              </div>
-            ) : null}
-          </DragOverlay>
-        </DndContext>
+              )}
+            </DragOverlay>
+          </DndContext>
+        )}
+      </div>
+
+      {selection && selBoard && (
+        <div className="mgr-bar" role="toolbar" aria-label="Selected songs">
+          <span className="text-sm font-medium whitespace-nowrap" style={{ color: "var(--text-dark)" }}>
+            {selection.uids.size} selected
+          </span>
+          <div className="flex items-center gap-1.5">
+            {!selLocked && (
+              <button type="button" className="mgr-btn" data-variant="danger" onClick={() => setConfirm({ kind: "remove", boardId: selection.boardId, uids: [...selection.uids] })}>
+                Remove
+              </button>
+            )}
+            {!selLocked && (
+              <button type="button" className="mgr-btn" aria-label="Move to another playlist" onClick={() => setPicker({ mode: "send", copy: false })}>
+                <span>Move<span className="hidden sm:inline"> to…</span></span>
+              </button>
+            )}
+            <button type="button" className="mgr-btn" data-variant="primary" aria-label="Copy to another playlist" onClick={() => setPicker({ mode: "send", copy: true })}>
+              <span>Copy<span className="hidden sm:inline"> to…</span></span>
+            </button>
+            <button type="button" className="mgr-icon-btn" onClick={() => setSelection(null)} aria-label="Clear selection">
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
       )}
 
-      {showPicker && (
-        <PlaylistPickerModal
-          playlists={allPlaylists}
-          loading={loadingPlaylists}
-          search={pickerSearch}
-          setSearch={setPickerSearch}
-          excludeIds={excludeIds}
-          title="Pin a playlist"
-          onPick={(p) => {
-            addBoard(p.id);
-            setShowPicker(false);
-            setPickerSearch("");
+      {snack && (
+        <div
+          key={snack.id}
+          className="mgr-snack"
+          data-kind={snack.kind}
+          role={snack.kind === "error" ? "alert" : "status"}
+          style={{ bottom: selection ? "5.25rem" : "1.25rem" }}
+        >
+          {snack.kind === "error" ? <AlertCircle className="w-4 h-4 flex-none" aria-hidden="true" /> : <Check className="w-4 h-4 flex-none" aria-hidden="true" />}
+          <span className="min-w-0">{snack.text}</span>
+          {snack.kind === "error" && (
+            <button type="button" className="flex-none p-1 -mr-1 rounded" onClick={() => setSnacks((q) => q.slice(1))} aria-label="Dismiss" style={{ color: "inherit" }}>
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {picker?.mode === "pin" && (
+        <PlaylistPicker
+          title="Add a playlist"
+          playlists={playlists}
+          loading={list.status === "loading"}
+          error={list.status === "error" ? list.error ?? "" : null}
+          onRetry={loadPlaylists}
+          excludeIds={order}
+          pinnedIds={order}
+          onPick={(playlist) => {
+            setPicker(null);
+            pinByHand(playlist);
           }}
-          onClose={() => {
-            setShowPicker(false);
-            setPickerSearch("");
+          onCreate={async (name) => {
+            const created = await createPlaylist(name);
+            setPicker(null);
+            pinByHand(created);
           }}
+          onClose={() => setPicker(null)}
         />
       )}
-
-      {confirmDelete && (
-        <ConfirmDelete
-          name={boards[confirmDelete]?.name ?? "this playlist"}
-          loading={deleting}
-          onConfirm={() => handleDelete(confirmDelete)}
-          onCancel={() => setConfirmDelete(null)}
+      {picker?.mode === "send" && selection && selBoard && (
+        <PlaylistPicker
+          title={`${picker.copy ? "Copy" : "Move"} ${songs(selection.uids.size)} to…`}
+          hint={
+            picker.copy
+              ? `They stay in “${selBoard.name}”. Songs the playlist already has are skipped.`
+              : `They leave “${selBoard.name}”. Songs the playlist already has are not added twice.`
+          }
+          playlists={playlists}
+          loading={list.status === "loading"}
+          error={list.status === "error" ? list.error ?? "" : null}
+          onRetry={loadPlaylists}
+          excludeIds={[selection.boardId]}
+          pinnedIds={order}
+          onPick={(playlist) => sendSelection(playlist, picker.copy)}
+          onCreate={async (name) => {
+            const created = await createPlaylist(name);
+            if (orderRef.current.length < MAX_BOARDS) pin(created);
+            sendSelection(created, picker.copy);
+          }}
+          onClose={() => setPicker(null)}
         />
       )}
-
-      {/* Spotify-style bottom snackbar */}
-      {activeSnack && (
-        <div
-          key={activeSnack.id}
-          className="fixed left-1/2 bottom-6 z-50 px-4 py-2 rounded-full shadow-lg text-sm flex items-center gap-2 max-w-[90vw]"
-          style={{
-            background: activeSnack.kind === "error" ? "var(--coral)" : "var(--text-dark)",
-            color: "white",
-            transform: "translateX(-50%)",
-            animation: "snackbar-rise 180ms ease-out",
-          }}
-        >
-          {activeSnack.kind === "error" ? (
-            <AlertCircle className="w-4 h-4" />
-          ) : (
-            <Check className="w-4 h-4" />
-          )}
-          <span className="truncate">{activeSnack.msg}</span>
-          {snackQueue.length > 1 && (
-            <span
-              className="text-[10px] px-1.5 py-0.5 rounded-full ml-2"
-              style={{ background: "rgba(255,255,255,0.2)" }}
-            >
-              +{snackQueue.length - 1}
-            </span>
-          )}
-        </div>
+      {confirm?.kind === "delete" && (
+        <ConfirmDialog
+          title={`Delete “${boards[confirm.boardId]?.name}”?`}
+          body={`The playlist and its ${songs(boards[confirm.boardId]?.tracks.length ?? 0)} are deleted from your Tidal account. This cannot be undone from here.`}
+          confirmLabel="Delete playlist"
+          busy={busy}
+          onConfirm={runConfirm}
+          onCancel={() => setConfirm(null)}
+        />
       )}
-
-      {/* keyframes — keep inline so we don't touch global CSS */}
-      <style>{`
-        @keyframes snackbar-rise {
-          from { opacity: 0; transform: translateX(-50%) translateY(20px); }
-          to   { opacity: 1; transform: translateX(-50%) translateY(0); }
-        }
-      `}</style>
-    </div>
-  );
-}
-
-function keyOf(boardId: string, track: Track): string {
-  const tail = track.uri || track.id || `${track.name}-${track.artist}`;
-  return `${boardId}::${tail}`;
-}
-
-// ==================== EMPTY STATE ====================
-
-function EmptyState({ onAdd, disabled }: { onAdd: () => void; disabled: boolean }) {
-  return (
-    <div className="flex-1 flex items-center justify-center">
-      <div
-        className="text-center p-12 rounded-2xl max-w-md"
-        style={{ background: "var(--bg-warm)", border: "1px dashed var(--border-light)" }}
-      >
-        <div
-          className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-4"
-          style={{ background: "var(--green-pale)" }}
-        >
-          <Music className="w-8 h-8" style={{ color: "var(--green-primary)" }} />
-        </div>
-        <h2 className="font-display text-lg font-semibold mb-2" style={{ color: "var(--text-dark)" }}>
-          No playlists pinned yet
-        </h2>
-        <p className="text-sm mb-4" style={{ color: "var(--text-medium)" }}>
-          Pin a playlist to start managing it side-by-side with others.
-        </p>
-        <button
-          onClick={onAdd}
-          disabled={disabled}
-          className="px-5 py-2 rounded-xl font-medium disabled:opacity-50"
-          style={{ background: "var(--green-primary)", color: "white" }}
-        >
-          {disabled ? "Loading…" : "Pin a playlist"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// ==================== BOARD ====================
-
-function Board({
-  board,
-  isHighlighted,
-  onRemove,
-  onDelete,
-  withinDupCounts,
-  crossBoardMap,
-  highlightDups,
-  boardNames,
-  genresState,
-  genresOpen,
-  genresExpanded,
-  onToggleGenres,
-  onToggleGenresExpanded,
-}: {
-  board: BoardState;
-  isHighlighted: boolean;
-  onRemove: () => void;
-  onDelete: () => void;
-  withinDupCounts: Map<string, number>;
-  crossBoardMap: Map<string, Set<string>>;
-  highlightDups: boolean;
-  boardNames: Record<string, BoardState>;
-  genresState: GenresState | undefined;
-  genresOpen: boolean;
-  genresExpanded: boolean;
-  onToggleGenres: () => void;
-  onToggleGenresExpanded: () => void;
-}) {
-  const trackIds = useMemo(() => board.tracks.map((t) => keyOf(board.id, t)), [board]);
-
-  return (
-    <div
-      className="flex flex-col rounded-2xl overflow-hidden"
-      style={{
-        background: "var(--bg-warm)",
-        border: `2px solid ${isHighlighted ? "var(--green-primary)" : "var(--border-light)"}`,
-        width: 340,
-        minWidth: 340,
-        height: "100%",
-        transition: "border-color 120ms ease",
-      }}
-    >
-      <div
-        className="p-3 flex items-center gap-3"
-        style={{ borderBottom: "1px solid var(--border-light)" }}
-      >
-        {board.image ? (
-          <img src={board.image} alt="" className="w-10 h-10 rounded-lg object-cover" />
-        ) : (
-          <div
-            className="w-10 h-10 rounded-lg flex items-center justify-center"
-            style={{ background: "var(--green-pale)" }}
-          >
-            <Music className="w-5 h-5" style={{ color: "var(--green-primary)" }} />
-          </div>
-        )}
-        <div className="flex-1 min-w-0">
-          <p className="font-medium truncate" style={{ color: "var(--text-dark)" }}>
-            {board.name}
-          </p>
-          <p className="text-xs flex items-center gap-1" style={{ color: "var(--text-medium)" }}>
-            {board.tracks.length} tracks
-            {!board.is_owner && !board.loading && (
-              <>
-                <span>·</span>
-                <Lock className="w-3 h-3" />
-                <span>read-only</span>
-              </>
-            )}
-          </p>
-        </div>
-        {board.is_owner && !board.loading && (
-          <button
-            onClick={onDelete}
-            className="p-1.5 rounded-lg"
-            style={{ color: "var(--coral)" }}
-            title="Delete playlist"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        )}
-        <button
-          onClick={onRemove}
-          className="p-1.5 rounded-lg"
-          style={{ color: "var(--text-medium)" }}
-          title="Unpin from board"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Genres collapsible */}
-      <div style={{ borderBottom: "1px solid var(--border-light)" }}>
-        <button
-          onClick={onToggleGenres}
-          className="w-full px-3 py-2 flex items-center gap-2 text-xs"
-          style={{ color: "var(--text-medium)" }}
-        >
-          {genresOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-          <Tag className="w-3.5 h-3.5" />
-          <span>Genres</span>
-          {genresState?.status === "ready" && (
-            <span style={{ color: "var(--text-light)" }}>
-              · {genresState.data.genres.length} found
-            </span>
-          )}
-        </button>
-        {genresOpen && (
-          <div className="px-3 pb-2">
-            <GenreList
-              state={genresState}
-              expanded={genresExpanded}
-              onToggleExpanded={onToggleGenresExpanded}
-            />
-          </div>
-        )}
-      </div>
-
-      <BoardDroppable boardId={board.id} isEmpty={board.tracks.length === 0}>
-        {board.loading ? (
-          <div className="flex items-center justify-center py-8">
-            <Loader2 className="w-5 h-5 animate-spin" style={{ color: "var(--green-primary)" }} />
-          </div>
-        ) : board.error ? (
-          <div className="p-4 text-sm" style={{ color: "var(--coral)" }}>
-            {board.error}
-          </div>
-        ) : (
-          <SortableContext items={trackIds} strategy={verticalListSortingStrategy}>
-            {board.tracks.map((t, i) => {
-              const tid = t.id || "";
-              const withinCount = tid ? withinDupCounts.get(tid) || 1 : 1;
-              const occursIn = tid ? crossBoardMap.get(tid) : undefined;
-              const otherBoards = occursIn
-                ? Array.from(occursIn).filter((bid) => bid !== board.id)
-                : [];
-              return (
-                <SortableTrack
-                  key={keyOf(board.id, t)}
-                  id={keyOf(board.id, t)}
-                  index={i}
-                  track={t}
-                  highlightDups={highlightDups}
-                  withinCount={withinCount}
-                  otherBoardNames={otherBoards.map((bid) => boardNames[bid]?.name ?? bid)}
-                />
-              );
-            })}
-            {board.tracks.length === 0 && (
-              <div className="p-6 text-center text-sm" style={{ color: "var(--text-light)" }}>
-                Empty — drop tracks here.
-              </div>
-            )}
-          </SortableContext>
-        )}
-      </BoardDroppable>
-    </div>
-  );
-}
-
-// ==================== GENRE LIST ====================
-
-function GenreList({
-  state,
-  expanded,
-  onToggleExpanded,
-}: {
-  state: GenresState | undefined;
-  expanded: boolean;
-  onToggleExpanded: () => void;
-}) {
-  if (!state) return null;
-  if (state.status === "loading")
-    return (
-      <div className="flex items-center gap-2 text-xs py-2" style={{ color: "var(--text-light)" }}>
-        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        Loading genres…
-      </div>
-    );
-  if (state.status === "error")
-    return (
-      <p className="text-xs py-1" style={{ color: "var(--coral)" }}>
-        Couldn't load genres: {state.message}
-      </p>
-    );
-  const all = state.data.genres;
-  if (all.length === 0)
-    return (
-      <p className="text-xs py-1" style={{ color: "var(--text-light)" }}>
-        No genre tags on the artists in this playlist.
-      </p>
-    );
-  const shown = expanded ? all : all.slice(0, 5);
-  return (
-    <div className="flex flex-wrap gap-1 mt-1">
-      {shown.map((g) => (
-        <span
-          key={g.genre}
-          title={g.sample_artists.join(", ")}
-          className="text-[10px] px-2 py-0.5 rounded-full"
-          style={{ background: "var(--bg-cream)", color: "var(--text-medium)", border: "1px solid var(--border-light)" }}
-        >
-          <span className="capitalize">{g.genre}</span> · {g.count}
-        </span>
-      ))}
-      {all.length > 5 && (
-        <button
-          onClick={onToggleExpanded}
-          className="text-[10px] px-2 py-0.5 rounded-full"
-          style={{ background: "var(--green-pale)", color: "var(--green-primary)" }}
-        >
-          {expanded ? "Show less" : `+${all.length - 5} more`}
-        </button>
+      {confirm?.kind === "remove" && (
+        <ConfirmDialog
+          title={`Remove ${songs(confirm.uids.length)} from “${boards[confirm.boardId]?.name}”?`}
+          body={
+            confirm.uids.length === 1
+              ? "It is only taken out of this playlist. Your other playlists keep it."
+              : "They are only taken out of this playlist. Your other playlists keep them."
+          }
+          confirmLabel="Remove"
+          busy={false}
+          onConfirm={runConfirm}
+          onCancel={() => setConfirm(null)}
+        />
       )}
-    </div>
-  );
-}
-
-// ==================== BOARD DROPPABLE ====================
-
-function BoardDroppable({
-  boardId,
-  isEmpty,
-  children,
-}: {
-  boardId: string;
-  isEmpty: boolean;
-  children: React.ReactNode;
-}) {
-  const { setNodeRef } = useSortable({ id: boardId, data: { isContainer: true } });
-  return (
-    <div
-      ref={setNodeRef}
-      className="flex-1 overflow-y-auto"
-      style={{ minHeight: isEmpty ? 100 : undefined }}
-    >
-      {children}
-    </div>
-  );
-}
-
-// ==================== SORTABLE TRACK ====================
-
-function SortableTrack({
-  id,
-  index,
-  track,
-  highlightDups,
-  withinCount,
-  otherBoardNames,
-}: {
-  id: string;
-  index: number;
-  track: Track;
-  highlightDups: boolean;
-  withinCount: number; // 1 means unique, >1 means duplicate inside same playlist
-  otherBoardNames: string[]; // other pinned boards this track is in
-}) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
-  // Using visibility:hidden (not opacity:0.4 or display:none) keeps the row's
-  // height in the flow so the placeholder gap is exactly the right size —
-  // no apparent "missing row" effect after drop.
-  const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    visibility: isDragging ? "hidden" : "visible",
-    height: ROW_HEIGHT,
-  };
-
-  const withinDup = withinCount > 1;
-  const crossDup = otherBoardNames.length > 0;
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      className="flex items-center gap-3 px-3 py-1.5"
-      {...attributes}
-    >
-      <button
-        {...listeners}
-        className="cursor-grab active:cursor-grabbing p-1 -ml-1"
-        style={{ color: "var(--text-light)" }}
-        aria-label="Drag handle"
-      >
-        <GripVertical className="w-4 h-4" />
-      </button>
-      <span className="text-xs w-6 text-right flex-shrink-0" style={{ color: "var(--text-light)" }}>
-        {index + 1}
-      </span>
-      {track.image ? (
-        <img src={track.image} alt="" className="w-9 h-9 rounded object-cover flex-shrink-0" />
-      ) : (
-        <div
-          className="w-9 h-9 rounded flex items-center justify-center flex-shrink-0"
-          style={{ background: "var(--green-pale)" }}
-        >
-          <Music className="w-4 h-4" style={{ color: "var(--green-primary)" }} />
-        </div>
-      )}
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium truncate" style={{ color: "var(--text-dark)" }}>
-          {track.name}
-        </p>
-        <p className="text-xs truncate flex items-center gap-1" style={{ color: "var(--text-medium)" }}>
-          <span className="truncate">{track.artist}</span>
-          {highlightDups && withinDup && (
-            <span
-              className="text-[10px] px-1.5 py-0.5 rounded-full flex-shrink-0"
-              style={{ background: "var(--peach)", color: "var(--coral)" }}
-              title={`Appears ${withinCount}× in this playlist`}
-            >
-              ×{withinCount}
-            </span>
-          )}
-          {highlightDups && crossDup && (
-            <span
-              className="text-[10px] px-1.5 py-0.5 rounded-full flex-shrink-0 truncate max-w-[140px]"
-              style={{ background: "var(--blue-soft)", color: "var(--blue-accent)" }}
-              title={`Also in: ${otherBoardNames.join(", ")}`}
-            >
-              also in {otherBoardNames.length > 1 ? `${otherBoardNames.length} others` : otherBoardNames[0]}
-            </span>
-          )}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-// ==================== CONFIRM DELETE ====================
-
-function ConfirmDelete({
-  name,
-  loading,
-  onConfirm,
-  onCancel,
-}: {
-  name: string;
-  loading: boolean;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <div
-      className="fixed inset-0 flex items-center justify-center p-4 z-50"
-      style={{ background: "rgba(0,0,0,0.4)" }}
-      onClick={onCancel}
-    >
-      <div
-        className="w-full max-w-sm rounded-2xl overflow-hidden p-5"
-        style={{ background: "var(--bg-cream)" }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="font-display font-semibold mb-2" style={{ color: "var(--text-dark)" }}>
-          Delete "{name}"?
-        </h3>
-        <p className="text-sm mb-4" style={{ color: "var(--text-medium)" }}>
-          This unfollows the playlist from your Spotify account. The action is irreversible from this app —
-          Spotify keeps a brief restore window in their web client.
-        </p>
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm font-medium"
-            style={{ background: "var(--bg-warm)", color: "var(--text-dark)" }}
-          >
-            Cancel
-          </button>
-          <button
-            onClick={onConfirm}
-            disabled={loading}
-            className="px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 disabled:opacity-50"
-            style={{ background: "var(--coral)", color: "white" }}
-          >
-            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-            Delete
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

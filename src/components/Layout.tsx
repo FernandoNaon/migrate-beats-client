@@ -6,19 +6,23 @@ import ThemeToggle from "./ThemeToggle";
 
 // `spotify: true` marks sections that read the Spotify account; they are hidden while
 // Spotify is not connected instead of bouncing the user back to the start page.
+// `tidal: true` marks sections that work on Tidal (and fall back to Spotify without it).
 const navItems = [
   { to: "/pulse", icon: Activity, label: "Pulse" },
   { to: "/dashboard", icon: LayoutDashboard, label: "Dashboard", spotify: true },
   { to: "/migrate", icon: ArrowRightLeft, label: "Migrate", spotify: true },
-  { to: "/playlist-manager", icon: LayoutGrid, label: "Manager", spotify: true },
+  { to: "/playlist-manager", icon: LayoutGrid, label: "Playlist Manager", tidal: true },
   { to: "/archaeologist", icon: ScanSearch, label: "Archaeologist", spotify: true },
   { to: "/liked-songs", icon: Heart, label: "Liked Songs", spotify: true },
   { to: "/settings", icon: Settings, label: "Settings" },
 ];
 
 export default function Layout() {
-  const { spotifyUser, tidalUser, appUser, logout, isAuthenticated, isSpotifyConnected } = useAuth();
-  const visibleNav = navItems.filter((item) => !item.spotify || isSpotifyConnected);
+  const { spotifyUser, tidalUser, appUser, logout, isAuthenticated, isSpotifyConnected, isTidalConnected } = useAuth();
+  const visibleNav = navItems.filter((item) => {
+    if (item.tidal) return isTidalConnected || isSpotifyConnected;
+    return !item.spotify || isSpotifyConnected;
+  });
   const displayName = spotifyUser?.display_name || tidalUser?.name || appUser?.display_name || "You";
   const accountLine = [isSpotifyConnected && "Spotify", tidalUser && "Tidal"].filter(Boolean).join(" · ") || "No service connected";
 
@@ -72,7 +76,7 @@ export default function Layout() {
           <Disc3 className="w-4 h-4 text-white" />
         </div>
         <span className="font-display font-semibold truncate" style={{ color: 'var(--text-dark)' }}>
-          Migrate Beats
+          Audiora
         </span>
       </header>
 
@@ -130,9 +134,9 @@ export default function Layout() {
               <Disc3 className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="font-display font-semibold text-lg" style={{ color: 'var(--text-dark)' }}>
-                Migrate Beats
-              </h1>
+              <p className="font-display font-semibold text-lg" style={{ color: 'var(--text-dark)' }}>
+                Audiora
+              </p>
               <p className="text-xs" style={{ color: 'var(--text-medium)' }}>
                 Move your music
               </p>
