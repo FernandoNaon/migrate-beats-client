@@ -17,11 +17,14 @@ export function clearSessionToken() {
 export class ApiError extends Error {
   status: number;
   detail?: string;
-  constructor(message: string, status: number, detail?: string) {
+  /** The whole error answer, for routes that send more than a code and a sentence. */
+  body?: Record<string, unknown>;
+  constructor(message: string, status: number, detail?: string, body?: Record<string, unknown>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.body = body;
   }
 }
 
@@ -47,7 +50,8 @@ async function fetchApi<T>(endpoint: string, options?: RequestInit): Promise<T> 
     throw new ApiError(
       error.error || `HTTP ${response.status}`,
       response.status,
-      typeof error.message === "string" ? error.message : undefined
+      typeof error.message === "string" ? error.message : undefined,
+      error
     );
   }
 
@@ -1154,4 +1158,84 @@ export const managerApi = {
     managerPost<{ playlist: ManagerPlaylist; removed: number }>("remove", { playlist_id: playlistId, items }),
   create: (name: string) => managerPost<ManagerPlaylist>("create", { name }),
   delete: (playlistId: string) => managerPost<{ deleted: string; name: string }>("delete", { playlist_id: playlistId }),
+};
+
+// ==================== RECORD SHELF (physical collection) ====================
+
+export type ShelfMedium = "vinyl" | "cd" | "cassette" | "other";
+
+/** A record on the user's shelf. */
+export interface ShelfRecord {
+  id: string;
+  source: "musicbrainz" | "manual";
+  source_id: string | null;
+  barcode: string | null;
+  title: string;
+  artist: string;
+  year: number | null;
+  label: string | null;
+  catalog_number: string | null;
+  /** As printed in the record database, e.g. `12" Vinyl`. */
+  format: string | null;
+  medium: ShelfMedium | null;
+  country: string | null;
+  /** This pressing's cover, then any pressing's. Either may not exist (404). */
+  cover: string | null;
+  cover_alt: string | null;
+  notes: string | null;
+  added_at: string | null;
+}
+
+/** One pressing found in the record database. */
+export interface ShelfMatch {
+  source: "musicbrainz";
+  source_id: string;
+  release_group_id: string | null;
+  title: string;
+  artist: string;
+  year: number | null;
+  country: string | null;
+  label: string | null;
+  catalog_number: string | null;
+  format: string | null;
+  medium: ShelfMedium | "digital" | null;
+  barcode: string | null;
+  track_count: number | null;
+  note: string | null;
+  cover: string | null;
+  cover_alt: string | null;
+}
+
+/** What the user can type or change. */
+export interface ShelfFields {
+  title: string;
+  artist: string;
+  year: number | null;
+  medium: ShelfMedium | null;
+  label: string | null;
+  catalog_number: string | null;
+  notes: string | null;
+}
+
+export interface ShelfMatches {
+  matches: ShelfMatch[];
+  /** `source_id`s of the matches already on the shelf. */
+  owned: string[];
+}
+
+function shelfPost<T>(path: string, body: object = {}): Promise<T> {
+  return fetchApi(`/shelf/${path}`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export const shelfApi = {
+  records: () => shelfPost<{ records: ShelfRecord[]; limit: number }>("records"),
+  /** Refuses a mistyped barcode (`bad_barcode`, 400); 503 `catalog_unavailable` when the
+   *  record database is busy. No match is an empty list, not an error. */
+  lookup: (barcode: string) => shelfPost<ShelfMatches & { barcode: string }>("lookup", { barcode }),
+  search: (artist: string, title: string) => shelfPost<ShelfMatches>("search", { artist, title }),
+  /** 409 `duplicate` (with `existing`) unless `allowDuplicate`. */
+  add: (record: ShelfMatch | (ShelfFields & { barcode?: string | null }), allowDuplicate = false) =>
+    shelfPost<ShelfRecord>("add", { record, allow_duplicate: allowDuplicate }),
+  update: (id: string, fields: Partial<ShelfFields>) => shelfPost<ShelfRecord>("update", { id, fields }),
+  remove: (id: string) => shelfPost<{ removed: string; title: string }>("remove", { id }),
 };

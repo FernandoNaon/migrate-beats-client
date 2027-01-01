@@ -823,3 +823,121 @@ h1, h2, h3, h4 {
 @media (prefers-reduced-motion: reduce) {
   .mgr-skel { animation: none; }
 }
+
+/* ==================== Record Shelf ==================== */
+/* Reuses the Manager's buttons, inputs, dialog and snackbar (.mgr-*). */
+.shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 1.25rem 1rem;
+}
+.shelf-card {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-dark);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  /* A long shelf only lays out the rows near the screen. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+.shelf-cover {
+  aspect-ratio: 1;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-warm);
+  color: var(--text-medium);
+}
+.shelf-cover img { width: 100%; height: 100%; object-fit: cover; }
+.shelf-card:hover .shelf-cover { border-color: var(--text-medium); }
+
+.shelf-dialog { height: min(88vh, 44rem); max-height: none; }
+.shelf-label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-medium);
+}
+.shelf-textarea { height: auto; padding: 0.5rem 0.625rem; line-height: 1.4; resize: vertical; }
+
+.shelf-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-warm);
+}
+.shelf-tabs [role="tab"] {
+  height: 32px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-medium);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.shelf-tabs [role="tab"][aria-selected="true"] {
+  background: var(--bg-cream);
+  color: var(--text-dark);
+  box-shadow: 0 0 0 1px var(--border-light);
+}
+
+.shelf-viewfinder {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-warm);
+  color: var(--text-medium);
+}
+.shelf-viewfinder[data-on="true"] { background: #000; border-color: #000; }
+.shelf-viewfinder video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* Where to hold the barcode: a wide box, like the barcode itself. */
+.shelf-viewfinder-guide {
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 30%;
+  bottom: 30%;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 10px;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.shelf-match {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--border-light);
+}
+.shelf-match:first-child { border-top: 0; }
+
+@media (max-width: 639px) {
+  .shelf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 0.75rem; }
+}
+@media (pointer: coarse) {
+  /* iPhone Safari zooms the page when a focused field's text is under 16px. */
+  .mgr-input { font-size: 1rem; }
+  .shelf-tabs [role="tab"] { height: 44px; }
+}
